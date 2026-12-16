@@ -4,8 +4,18 @@ import { randomUUID as uuid } from 'node:crypto'
 const origin = process.env.WV_TEST || 'http://127.0.0.1:7340',
   site = 'test-' + uuid().slice(0, 8),
   other = site + 'b'
-const headers = { authorization: 'Bearer local-demo', 'content-type': 'application/json', origin }
-async function request(path, body, status = 200, method = body ? 'POST' : 'GET', token = 'local-demo') {
+const headers = {
+  authorization: 'Bearer ' + process.env.WV_ADMIN_KEY,
+  'content-type': 'application/json',
+  origin,
+}
+async function request(
+  path,
+  body,
+  status = 200,
+  method = body ? 'POST' : 'GET',
+  token = process.env.WV_ADMIN_KEY,
+) {
   const res = await fetch(origin + path, {
     method,
     headers: { ...headers, authorization: 'Bearer ' + token },

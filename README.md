@@ -2,12 +2,18 @@
 
 Self-hosted, first-party analytics, performance monitoring and reviewed session replay. The Rust service serves a TypeScript dashboard and tracker, writes to PostgreSQL and runs retention and optional Google reporting jobs. It can serve multiple websites. Each website can forward same-origin requests, use an analytics subdomain or load scripts directly from a shared World View server.
 
-**Start with the [local dashboard](http://127.0.0.1:7340/)** when the preview is running. All demo sites, account reports, timings and goal evidence are synthetic. The included replay is an actual rrweb capture of the local events fixture.
+**Start with [Google login setup](docs/operations.md#google-login)**, then open the [local dashboard](http://127.0.0.1:7340/) when the preview is running. All demo sites, account reports, timings and goal evidence are synthetic. The included replay is an actual rrweb capture of the local events fixture.
 
 - [Installation, Docker and operations](docs/operations.md)
 - [Tracker, reporting and management APIs](docs/api.md)
 - [Verification, coverage and remaining pilot work](docs/verification.md)
 - [Original handoff and design research](START-HERE.md)
+
+## Dashboard access
+
+Google is the only dashboard sign-in method. Configure a Google OAuth web client and reserve the first administrator's email using `WV_FIRST_ADMIN_EMAIL`. The first person to visit the site cannot claim the installation. Admins use **Users** to invite an email address, change roles or remove access. No invitation emails are sent. Both roles have the same access to every site, settings and replay.
+
+For local use, copy [deploy/login.env.example](deploy/login.env.example) to `.env.login` in the project root. Fill in the three blank fields, register `http://127.0.0.1:7340/auth/google/callback` in Google Cloud, and restart the preview. Keep the file private. The test suite uses a local signing fixture and requires no Google account.
 
 ## Install analytics, replay or both
 
@@ -31,7 +37,7 @@ cargo build --locked
 scripts/preview.sh
 ```
 
-The script creates an isolated PostgreSQL cluster under `.pgdata`, with a private Unix socket in `.pgsocket` and no TCP listener. Synthetic data is seeded once per new site. Demo mode is bound to loopback, accepts the built-in demo credential and grants full access. **Never expose the demo through a tunnel or public port.** Use a separate database and the production image for real measurement.
+The script creates an isolated PostgreSQL cluster under `.pgdata`, with a private Unix socket in `.pgsocket` and no TCP listener. Synthetic data is seeded once per new site. Demo mode is bound to loopback and uses the same invite-only Google login. Without credentials the browser stays signed out. **Never expose the demo through a tunnel or public port.** Use a separate database and the production image for real measurement.
 
 Stop the server with Ctrl+C. Stop the local cluster separately with `pg_ctl -D .pgdata -m fast stop`. Restart both with `scripts/preview.sh`. The private database persists across restarts.
 
@@ -59,7 +65,7 @@ The first command builds, type-checks and tests the app. The second adds the ful
 
 | Area | Entry points |
 | --- | --- |
-| Server and access | `src/main.rs`, `src/admin.rs`, `sql/init.sql` |
+| Server and access | `src/main.rs`, `src/admin.rs`, `src/login.rs`, `web/access.tsx`, `sql/login.sql`, `sql/init.sql` |
 | Tracker and collection | `web/client.ts`, `web/worldview.ts`, `web/types.ts`, `src/delivery.rs`, `src/collect.rs` |
 | Reports and history | `src/report.rs`, `sql/base.sql`, `sql/stats.sql`, `sql/history.sql` |
 | Replay | `web/worldview-rp.ts`, `web/record.ts`, `src/replay.rs`, `web/player.ts` |

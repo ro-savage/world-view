@@ -1,20 +1,45 @@
 # Deployment and operations
 
-Run one World View service per environment. Keep the dashboard and all management routes private behind TLS and an identity-aware proxy with multifactor authentication. Expose only the public script and collection routes to websites. Keep the dashboard, credentials and management APIs on a private listener or behind access control.
+Run one World View service per environment. Serve the dashboard over HTTPS. Google sign-in and the local invitation list control dashboard access. Expose only the public script and collection routes to websites. Keep the dashboard, credentials and management APIs on a private listener or behind access control.
+
+## Google login
+
+1. In [Google Cloud](https://console.cloud.google.com/auth/clients), configure the Google Auth Platform audience and create an OAuth client of type **Web application**. Use a separate client from the optional Ads and Search Console imports. Only the `openid` and `email` scopes are requested.
+2. Register the exact authorized redirect URI for each environment. Local preview uses `http://127.0.0.1:7340/auth/google/callback`. For a dashboard at `https://dashboard.example.org`, use `https://dashboard.example.org/auth/google/callback`. See [Google's web application flow](https://developers.google.com/identity/protocols/oauth2/web-server). If the Google app has a restricted audience, users also need to be eligible there.
+3. Copy [login.env.example](../deploy/login.env.example) to `.env.login` in the project root. Set the four values below. The preview reads this file. The Docker examples supply it with `--env-file`. Restrict it to the operator, keep it out of source control and use a secret manager for production.
+4. Start the service. Sign in at the configured dashboard origin with the reserved account. Open **Users**, enter the person's primary Google account email, select **User** or **Admin** and click **Invite**. Share the dashboard address yourself. There is no invitation link, mail delivery or password setup.
+
+| Variable | Meaning |
+| --- | --- |
+| `WV_PUBLIC_URL` | Exact dashboard origin with scheme and optional port. Use HTTPS except for local loopback. |
+| `WV_LOGIN_CLIENT_ID` | Web application client ID issued by Google. |
+| `WV_LOGIN_CLIENT_SECRET` | Client secret held by the server. |
+| `WV_FIRST_ADMIN_EMAIL` | Required when initializing an empty user list. Use the actual address Google returns for that account. |
+
+### Invitations and sessions
+
+When the user list is empty, startup reserves the first admin address before serving requests. Once any user exists, changing the bootstrap email has no effect. You can remove that variable after initialization. Review the address before starting. A mistaken first address requires a database operator to correct the unclaimed row. Keep a second trusted administrator for recovery.
+
+Addresses are trimmed and compared case-insensitively. Aliases, Gmail dots and plus suffixes remain distinct. The first successful login attaches the verified address to Google's stable account ID. A different Google account cannot take over the invitation later. Google [explains the limits of third-party email verification](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token). Confirm ownership separately before inviting non-Gmail addresses outside Google Workspace.
+
+Both roles have full, installation-wide website access, including modifying sites, viewing replays and managing scoped API keys. Only admins can list users, invite, change roles and remove accounts. An admin cannot remove or demote themselves. Removing an account ends its dashboard sessions. Revoke any separately issued API keys as part of offboarding.
+
+Login uses a ten-minute, browser-bound, single-use authorization request. The server exchanges the code with PKCE, checks Google's signature, audience, issuer, expiry, nonce and verified email, then issues an opaque seven-day HttpOnly cookie. Credentials and Google tokens never enter dashboard JavaScript. The signed-out page only displays the Google button. Denied or cancelled sign-ins return there. If login is unavailable, check the server startup log, Google redirect URI and invited address. Never log callback query parameters, cookies, authorization headers or tokens at the proxy.
+
+Reverse proxies need to forward the dashboard paths `/auth/google`, `/auth/google/callback` and `/api/v1/*` on the dashboard host. Keep them off monitored website origins. Use the configured public URL directly so the browser-bound cookie returns to the same host.
 
 ## Docker
 
 The default target includes PostgreSQL 18. It starts the database on a private Unix socket, creates a database and a non-superuser database role, then starts World View. PostgreSQL and the app share an OS user in this convenience image. For separate process and credential boundaries, use the external target.
 
-Generate fresh secrets once and store them in your deployment secret manager. Keep a recovery copy of the owner key. Use the same proxy key on trusted same-origin forwarding servers only. Direct sites work alongside proxied sites and never need that key. Never include either key in website HTML.
+Set the Google login variables first. The optional `WV_ADMIN_KEY` enables an installation-wide automation credential with site permissions. Leave it unset unless needed. It cannot manage dashboard users. Use the same proxy key on trusted same-origin forwarding servers only. Direct sites work alongside proxied sites and never need that key. Never include either key in website HTML.
 
 ```sh
-export WV_ADMIN_KEY="$(openssl rand -hex 32)"
 export WV_PROXY_KEY="$(openssl rand -hex 32)"
 docker build -t world-view:local .
 docker run -d --name world-view --restart unless-stopped \
   --stop-timeout 45 -p 127.0.0.1:7340:7340 \
-  -e WV_ADMIN_KEY -e WV_PROXY_KEY \
+  --env-file .env.login -e WV_PROXY_KEY \
   -v world-view-data:/var/lib/postgresql world-view:local
 ```
 
@@ -23,7 +48,7 @@ For a managed PostgreSQL service such as Azure, create a dedicated database with
 ```sh
 docker build --target external -t world-view:external .
 docker run -d --name world-view-external --restart unless-stopped \
-  -p 127.0.0.1:7340:7340 -e DATABASE_URL -e WV_ADMIN_KEY -e WV_PROXY_KEY \
+  -p 127.0.0.1:7340:7340 -e DATABASE_URL --env-file .env.login -e WV_PROXY_KEY \
   world-view:external
 ```
 
@@ -61,7 +86,7 @@ Copy the code from Settings into the website head. Script selection changes what
 ```
 
 - **Analytics only** uses the first line. It measures traffic and, with recognition enabled, interactions and performance. It never downloads rrweb.
-- **Replay only** uses the second line. It uploads only recording packets on selected routes. View them under **Replays → Replay-only sessions** as an owner or reviewer. The script uses a random site-scoped session token that rotates after 30 minutes of inactivity. It creates no analytics page view, persistent browser identity, acquisition evidence or goal. Local storage must be available.
+- **Replay only** uses the second line. It uploads only recording packets on selected routes. View them under **Replays → Replay-only sessions** as a signed-in user. The script uses a random site-scoped session token that rotates after 30 minutes of inactivity. It creates no analytics page view, persistent browser identity, acquisition evidence or goal. Local storage must be available.
 - **Both** uses both tags with the same site ID and collector origin. Both modules share policy, navigation, consent and page identity. Recognised sessions link replay to analytics. If recognition is disabled but replay is explicitly enabled, analytics counts anonymous views and replay stays separate. The recorder implementation `record.js` loads on demand. Never include it manually.
 
 Existing sites using the old combined tracker need to add `worldview-rp.js` to keep recording. Update any same-origin proxy allowlist. Deploy the server and bundles together. Purge stale scripts or allow their five-minute browser cache to expire.
@@ -99,6 +124,6 @@ Use digits without dashes for Ads accounts. Add `manager` for a manager customer
 - Two Rust worker threads, five ingestion connections and three reporting connections are the defaults. Reporting has a 25-second statement timeout. Ingestion has eight seconds. Keep the database local or close to the service. The bundled cluster uses 64 MB shared buffers. Test CPU, memory, I/O and backup performance on the intended host.
 - Only disposable browser telemetry transactions use asynchronous WAL commit. A host crash can lose recently acknowledged analytics. Confirmed outcomes, access changes and schema updates retain normal durability. Do not disable fsync. Browser telemetry is best effort and is never the source of truth for orders.
 - Retention runs before serving requests and approximately hourly. It finalizes site-local daily and monthly traffic counts independently, expires recordings after seven days, and removes detail and audit entries after 90 days. Small-location breakdowns are suppressed in interactive reports. Historical traffic rollups contain counts and active seconds without paths, IDs or dimensions. External source facts and rule versions are separate.
-- Back up PostgreSQL to encrypted, access-controlled storage. For bundled mode use `docker exec -u postgres world-view pg_dump -h /var/run/postgresql/wv -Fc worldview > worldview.dump`. Keep the dump outside the build context. Record and enforce backup expiry separately. Keep an independent deletion ledger. Before restoring service, restore privately, replay all deletions after the backup, run `world-view maintain` with the restored connection, verify counts and denials, then reopen traffic. The binary cannot recover deletion requests made after the backup by itself.
-- Disable replay first in Settings, then collection if needed. Ingestion rechecks policy versions. Open pages recheck periodically. For an immediate stop, block the write routes at the website proxy and remove the script. Preserve read access until retention and deletion obligations are met. Rotate compromised credentials. Site keys can be revoked in Settings. Rotate the owner secret by restarting the service.
+- Back up PostgreSQL to encrypted, access-controlled storage. For bundled mode use `docker exec -u postgres world-view pg_dump -h /var/run/postgresql/wv -Fc worldview > worldview.dump`. Keep the dump outside the build context. Record and enforce backup expiry separately. Keep an independent deletion ledger. Before restoring service, restore privately, clear `core.dashboard_sessions` and `core.login_attempts`, reconcile access changes and replay all deletions after the backup, run `world-view maintain` with the restored connection, verify counts and denials, then reopen traffic. The binary cannot recover deletion requests made after the backup by itself.
+- Disable replay first in Settings, then collection if needed. Ingestion rechecks policy versions. Open pages recheck periodically. For an immediate stop, block the write routes at the website proxy and remove the script. Preserve read access until retention and deletion obligations are met. Rotate compromised credentials. Site keys can be revoked in Settings. If configured, rotate the owner API secret by restarting the service.
 

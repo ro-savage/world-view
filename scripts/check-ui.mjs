@@ -1,6 +1,6 @@
+import { signIn } from '../tests/support/google.mjs'
 import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
-const origin = process.env.WV_TEST || 'http://127.0.0.1:7340'
 const browser = await chromium.launch()
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
@@ -12,7 +12,7 @@ try {
   page.on('console', (m) => {
     if (m.type() === 'error') errors.push(m.text().slice(0, 120))
   })
-  await page.goto(origin)
+  await signIn(page)
   await page.waitForSelector('.plot', { timeout: 6000 })
   await page.screenshot({ path: 'dist/desktop.png' })
   await page.setViewportSize({ width: 390, height: 844 })

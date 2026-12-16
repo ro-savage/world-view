@@ -163,14 +163,23 @@ fn key(h: &HeaderMap) -> &str {
         .and_then(|x| x.strip_prefix("Bearer "))
         .unwrap_or("")
 }
-fn root(a: &App, h: &HeaderMap) -> bool {
-    (!a.root.is_empty() && digest("", key(h)) == digest("", &a.root))
-        || (a.demo && key(h) == "local-demo")
+// Both dashboard roles have identical site permissions. Only the global
+// user-management endpoints distinguish human admins from regular users.
+async fn operator(a: &App, h: &HeaderMap) -> Result<Option<String>> {
+    if !a.root.is_empty() && digest("", key(h)) == digest("", &a.root) {
+        return Ok(Some("owner".into()));
+    }
+    Ok(login::member(a, h)
+        .await?
+        .map(|member| member.id.to_string()))
 }
 pub async fn auth(a: &App, h: &HeaderMap, s: &str, scope: &str) -> Result<String> {
     a.limit("private", 1500)?;
-    if root(a, h) {
-        return Ok("owner".into());
+    if let Some(actor) = operator(a, h).await? {
+        return Ok(actor);
+    }
+    if key(h).is_empty() {
+        return Err(Error::Denied);
     }
     let (actor, role): (String, String) =
         sqlx::query_as("select actor,role from core.grants where site=$1 and digest=$2")
@@ -201,7 +210,10 @@ pub async fn audit(a: &App, s: &str, who: &str, action: &str, target: &str) -> R
 }
 pub async fn sites(State(a): State<App>, h: HeaderMap) -> Result {
     a.limit("login", 500)?;
-    let owner = root(&a, &h);
+    let owner = operator(&a, &h).await?.is_some();
+    if !owner && key(&h).is_empty() {
+        return Err(Error::Denied);
+    }
     let rows=sqlx::query("select site,zone,coalesce(config->>'host',site) host, version from core.sites order by site").fetch_all(&a.db).await?;
     let mut sites = vec![];
     for r in rows {
@@ -235,9 +247,7 @@ pub struct New {
     policy: Policy,
 }
 pub async fn create(State(a): State<App>, h: HeaderMap, Json(n): Json<New>) -> Result {
-    if !root(&a, &h) {
-        return Err(Error::Denied);
-    }
+    let operator = operator(&a, &h).await?.ok_or(Error::Denied)?;
     n.policy.validate()?;
     check(
         code(&n.site)
@@ -249,7 +259,7 @@ pub async fn create(State(a): State<App>, h: HeaderMap, Json(n): Json<New>) -> R
             .await?,
     )?;
     sqlx::query("with t as (insert into core.sites(site,zone,config) values($1,$2,$3) returning *) insert into core.policies select site,version,config,now() from t").bind(&n.site).bind(n.zone).bind(json!(n.policy)).execute(&a.db).await?;
-    audit(&a, &n.site, "owner", "created", "").await?;
+    audit(&a, &n.site, &operator, "created", "").await?;
     Ok(Json(json!(true)))
 }
 #[derive(Deserialize)]
@@ -289,9 +299,7 @@ pub async fn grant(
     h: HeaderMap,
     Json(r): Json<Role>,
 ) -> Result {
-    if !root(&a, &h) {
-        return Err(Error::Denied);
-    }
+    let operator = operator(&a, &h).await?.ok_or(Error::Denied)?;
     check(
         code(&user)
             && user != "owner"
@@ -308,7 +316,7 @@ pub async fn grant(
         .bind(r.role)
         .execute(&a.db)
         .await?;
-    audit(&a, &s, "owner", "granted", &user).await?;
+    audit(&a, &s, &operator, "granted", &user).await?;
     Ok(Json(json!({"key":token})))
 }
 pub async fn revoke(
@@ -316,16 +324,14 @@ pub async fn revoke(
     Path((s, user)): Path<(String, String)>,
     h: HeaderMap,
 ) -> Result {
-    if !root(&a, &h) {
-        return Err(Error::Denied);
-    }
+    let operator = operator(&a, &h).await?.ok_or(Error::Denied)?;
     check(code(&user))?;
     sqlx::query("delete from core.grants where site=$1 and actor=$2")
         .bind(&s)
         .bind(&user)
         .execute(&a.db)
         .await?;
-    audit(&a, &s, "owner", "revoked", &user).await?;
+    audit(&a, &s, &operator, "revoked", &user).await?;
     Ok(Json(json!(true)))
 }
 #[derive(Deserialize)]

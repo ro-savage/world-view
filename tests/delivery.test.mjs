@@ -9,7 +9,7 @@ import { gunzipSync } from 'node:zlib'
 
 const server = process.env.WV_TEST
 const port = new URL(server).port
-const auth = 'Bearer local-demo'
+const auth = 'Bearer ' + process.env.WV_ADMIN_KEY
 const shop = 'http://shop.localhost:' + port
 const sub = 'http://analytics.shop.localhost:' + port
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))

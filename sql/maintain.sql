@@ -29,5 +29,7 @@ with first_page as (
  select distinct on(p.site,p.browser) p.site,p.browser,p.at,p.source from reporting.pages p
  where p.first_seen<=now()-interval '90 days' order by p.site,p.browser,p.at
 ) update core.browsers b set first_seen=f.at,original=f.source from first_page f where b.site=f.site and b.browser=f.browser;
+delete from core.dashboard_sessions where expires<=now();
+delete from core.login_attempts where expires<=now();
 delete from core.audit where at<now()-interval '90 days';
 commit;

@@ -1,0 +1,138 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+import { issue, signIn } from './support/google.mjs'
+
+const site = process.env.WV_TEST
+const headers = { 'x-world-view': 'dashboard', 'content-type': 'application/json' }
+async function api(session, path, method = 'GET', body, extra = {}) {
+  return fetch(site + '/api/v1/' + path, {
+    method,
+    headers: { ...headers, cookie: session, ...extra },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+}
+async function begin(email, changes = {}, bad = false) {
+  const start = await fetch(site + '/auth/google', { redirect: 'manual' })
+  assert.equal(start.status, 303)
+  const cookie = start.headers.getSetCookie()[0].split(';')[0]
+  const callback = await issue(start.headers.get('location'), email, changes, bad)
+  return { cookie, callback }
+}
+async function finish({ cookie, callback }) {
+  const res = await fetch(callback, { headers: { cookie }, redirect: 'manual' })
+  assert.equal(res.status, 303)
+  assert.equal(res.headers.get('location'), '/')
+  return (
+    res.headers
+      .getSetCookie()
+      .find((s) => s.startsWith('wv_session='))
+      ?.split(';')[0] || ''
+  )
+}
+const login = async (...args) => finish(await begin(...args))
+test('reserved admin, signatures, state, subject binding, verified email and one-time callback', async () => {
+  const email = 'admin@example.test'
+  assert.equal(await login('stranger@example.test'), '')
+  for (const claims of [
+    { email_verified: false },
+    { nonce: 'wrong' },
+    { iss: 'wrong' },
+    { aud: 'other' },
+    { azp: 'other' },
+    { exp: 1 },
+  ]) {
+    assert.equal(await login(email, claims), '')
+  }
+  assert.equal(await login(email, {}, true), '')
+  const flow = await begin(email)
+  assert.equal(await finish({ ...flow, cookie: '' }), '')
+  assert.equal(await finish({ ...flow, callback: flow.callback + 'x' }), '')
+  const session = await finish(flow)
+  assert.ok(session)
+  assert.equal(await finish(flow), '')
+  assert.equal(await login(email, { sub: 'other-account' }), '')
+  assert.equal((await (await api(session, 'me')).json()).user.role, 'admin')
+  assert.equal((await api(session, 'users', 'POST', { email: 'bad', role: 'user' })).status, 400)
+  assert.equal((await api(session, 'users', 'POST', { email: 'x@example.test', role: 'owner' })).status, 400)
+  assert.equal((await api(session, 'users', 'GET', null, { origin: 'https://other.example' })).status, 403)
+  assert.equal((await fetch(site + '/api/v1/users', { headers: { cookie: session } })).status, 403)
+  assert.equal(
+    (await api('', 'users', 'GET', null, { authorization: 'Bearer ' + process.env.WV_ADMIN_KEY })).status,
+    403,
+  )
+  assert.equal((await api('', 'sites', 'GET', null, { authorization: 'Bearer local-demo' })).status, 403)
+  assert.equal((await api(session, 'logout', 'POST')).status, 200)
+  assert.equal((await api(session, 'sites')).status, 403)
+})
+test('admin invites and changes roles, user can manage sites, removal immediately ends access', async () => {
+  const admin = await login('admin@example.test')
+  const me = (await (await api(admin, 'me')).json()).user
+  assert.equal((await api(admin, 'users/' + me.id, 'DELETE')).status, 400)
+  assert.equal((await api(admin, 'users/' + me.id, 'PUT', { role: 'user' })).status, 400)
+  const add = await api(admin, 'users', 'POST', { email: '  Person@Example.test ', role: 'user' })
+  assert.equal(add.status, 200)
+  const { id } = await add.json()
+  assert.equal(
+    (await api(admin, 'users', 'POST', { email: 'person@example.test', role: 'admin' })).status,
+    409,
+  )
+  const list = await (await api(admin, 'users')).json()
+  assert.equal(list.find((u) => u.id === id).active, false)
+  const user = await login('person@example.test')
+  assert.ok(user)
+  assert.equal((await api(user, 'users')).status, 403)
+  assert.equal((await api(user, 'users', 'POST', { email: 'no@example.test', role: 'user' })).status, 403)
+  assert.equal((await api(user, 'users/' + me.id, 'DELETE')).status, 403)
+  assert.equal(
+    (await api(user, 'sites', 'POST', { site: 'staff', zone: 'UTC', policy: { host: 'example.org' } }))
+      .status,
+    200,
+  )
+  assert.equal((await api(user, 'staff/settings')).status, 200)
+  assert.equal((await api(user, 'events/standalone', 'POST', {})).status, 200)
+  assert.equal((await api(admin, 'users/' + id, 'PUT', { role: 'admin' })).status, 200)
+  assert.equal((await api(user, 'users')).status, 200)
+  assert.equal((await api(admin, 'users/' + id, 'PUT', { role: 'user' })).status, 200)
+  assert.equal((await api(user, 'users')).status, 403)
+  assert.equal((await api(admin, 'users/' + id, 'DELETE')).status, 200)
+  assert.equal((await api(user, 'sites')).status, 403)
+  assert.equal(await login('person@example.test'), '')
+})
+test('one-button login, admin UI, invited user dashboard and logout', async (t) => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  await page.goto(site)
+  const checkLogin = async () => {
+    await page.getByRole('button', { name: 'Sign in with Google' }).waitFor({ timeout: 4000 })
+    assert.equal((await page.locator('body').innerText()).trim(), 'Sign in with Google')
+    assert.equal(await page.locator('button,input,a').count(), 1)
+  }
+  await checkLogin()
+  await page.screenshot({ path: 'dist/login.png' })
+  await signIn(page)
+  const cookies = await page.context().cookies()
+  assert.ok(cookies.some((c) => c.name === 'wv_session' && c.httpOnly && c.sameSite === 'Lax'))
+  await page.waitForSelector('.plot', { timeout: 8000 })
+  await page.getByRole('button', { name: 'Users', exact: true }).click()
+  await page.getByLabel('Google account email').fill('ui@example.test')
+  await page.getByRole('button', { name: 'Invite', exact: true }).click()
+  await page.getByText('ui@example.test', { exact: true }).waitFor({ timeout: 4000 })
+  await page.screenshot({ path: 'dist/users.png' })
+  const user = await browser.newPage()
+  await signIn(user, 'ui@example.test')
+  assert.equal(await user.getByRole('button', { name: 'Users', exact: true }).count(), 0)
+  await user.getByRole('button', { name: 'Settings', exact: true }).click()
+  await user.getByText('Installation', { exact: true }).waitFor({ timeout: 5000 })
+  await user.reload()
+  await user.getByRole('button', { name: 'Sign out' }).waitFor()
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByLabel('Remove ui@example.test').click()
+  await page.getByText('Removed access for ui@example.test.').waitFor({ timeout: 5000 })
+  await user.reload()
+  await user.getByRole('button', { name: 'Sign in with Google' }).waitFor({ timeout: 5000 })
+  await page.getByLabel('Close', { exact: true }).click()
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await checkLogin()
+})

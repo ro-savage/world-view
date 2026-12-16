@@ -23,6 +23,7 @@ mod admin;
 mod collect;
 mod delivery;
 mod google;
+mod login;
 mod replay;
 mod report;
 use admin::*;
@@ -32,6 +33,7 @@ struct App {
     db: PgPool,
     reads: PgPool,
     root: String,
+    login: Option<login::Login>,
     demo: bool,
     geo: Option<Arc<Geo>>,
     proxy: Option<String>,
@@ -130,8 +132,12 @@ async fn main() -> anyhow::Result<()> {
         "Demo is loopback only"
     );
     anyhow::ensure!(
-        demo || root.len() >= 32,
+        root.is_empty() || root.len() >= 32,
         "Set a random WV_ADMIN_KEY of at least 32 characters"
+    );
+    anyhow::ensure!(
+        demo || !root.is_empty() || env::var_os("WV_LOGIN_CLIENT_ID").is_some(),
+        "Configure Google login or a server API key"
     );
     let proxy = env::var("WV_PROXY_KEY").ok();
     anyhow::ensure!(
@@ -146,7 +152,8 @@ async fn main() -> anyhow::Result<()> {
     let reads = pool(&url, 3, 25).await?;
     sqlx::raw_sql(concat!(
         include_str!("../sql/init.sql"),
-        include_str!("../sql/standalone.sql")
+        include_str!("../sql/standalone.sql"),
+        include_str!("../sql/login.sql")
     ))
     .execute(&reads)
     .await?;
@@ -161,7 +168,14 @@ async fn main() -> anyhow::Result<()> {
             .await?;
         replay::seed(&reads).await?;
     }
+    let login = login::Login::configure(&db, demo).await?;
+    if login.is_none() {
+        eprintln!(
+            "Google sign-in is unavailable. Configure WV_LOGIN_CLIENT_ID, WV_LOGIN_CLIENT_SECRET, WV_PUBLIC_URL and WV_FIRST_ADMIN_EMAIL."
+        )
+    }
     let app = App {
+        login,
         db,
         reads,
         demo,
@@ -215,6 +229,15 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/wv/{site}/forget",
             post(collect::forget).options(delivery::preflight),
+        )
+        .route("/auth/google", get(login::start))
+        .route("/auth/google/callback", get(login::callback))
+        .route("/api/v1/me", get(login::me))
+        .route("/api/v1/logout", post(login::logout))
+        .route("/api/v1/users", get(login::users).post(login::invite))
+        .route(
+            "/api/v1/users/{id}",
+            put(login::change).delete(login::remove),
         )
         .route("/api/v1/portfolio", post(report::portfolio))
         .route("/api/v1/sites", get(sites).post(create))

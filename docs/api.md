@@ -47,7 +47,20 @@ Add `tickets` and `calendar` to approved codes. A nested click counts once. At l
 
 ## Management API
 
-Use JSON and the header `Authorization: Bearer <key>`. All private routes use `/api/v1`. The owner key creates sites and issues separate credentials. Credentials are kept in dashboard memory, so a reload requires signing in again outside demo mode. Scoped key values are shown once. The dashboard does not embed keys in links.
+Private endpoints use `/api/v1`. Dashboard users sign in through `GET /auth/google`. The server handles `GET /auth/google/callback` and issues a host-only session cookie. Dashboard requests include `X-World-View: dashboard` and same-origin credentials. Dashboard roles are installation-wide. Both **user** and **admin** can perform every site operation. Only an admin session may manage users.
+
+| Method | Path after /api/v1 | Purpose |
+| --- | --- | --- |
+| GET | `/me` | Current user ID, email and role, or a null user |
+| POST | `/logout` | Revoke the current session and clear its cookie |
+| GET | `/users` | List accepted and pending invitations |
+| POST | `/users` | Invite with `{"email":"teammate@example.org","role":"user"}`. No email is sent |
+| PUT | `/users/{id}` | Set `{"role":"admin"}` or `{"role":"user"}` |
+| DELETE | `/users/{id}` | Revoke a pending invitation or remove the user and their sessions |
+
+### Automation credentials
+
+Existing site integrations can send JSON with `Authorization: Bearer <key>`. These credentials do not sign into the dashboard or manage its users. The optional installation owner key creates sites and issues scoped credentials. Scoped key values are shown once. The following roles apply to API keys only.
 
 | Role | Capabilities |
 | --- | --- |

@@ -2,7 +2,7 @@ import { createRoot } from 'react-dom/client'
 import { useState, useEffect, type ReactNode } from 'react'
 import {
   Activity,
-  ArrowRight,
+  UserCog,
   CalendarDays,
   ChevronDown,
   ChevronsUpDown,
@@ -34,6 +34,7 @@ import { Overview } from './overview'
 import { Sessions, History, Replay, Live } from './history'
 import { Visitors, Goals, Content, Sources, Performance, Marketing } from './reports'
 import { Settings } from './settings'
+import { Login, UsersDialog, request } from './access'
 const icons = {
   Overview: LayoutDashboard,
   'Real time': Radio,
@@ -49,72 +50,78 @@ const icons = {
   Archive: ChartNoAxesCombined,
   Settings: Settings2,
 }
-let credential = ''
-async function request(path: string, data?: any, method?: string) {
-  const response = await fetch('/api/v1/' + path, {
-    method: method || (data ? 'POST' : 'GET'),
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + credential },
-    body: JSON.stringify(data),
-    credentials: 'omit',
-  })
-  if (!response.ok)
-    throw Error(
-      response.status === 403
-        ? 'Access denied for this key'
-        : (await response.text()).slice(0, 150) || 'Request failed',
-    )
-  return response.json()
-}
 function App() {
   const [auth, setAuth] = useState<Row>(),
+    [me, setMe] = useState<Row | null>(),
     [error, msg] = useState(''),
     [site, pick] = useState(''),
     [add, newSite] = useState(false),
-    [pending, set] = useState(true)
-  async function login(key: string) {
-    credential = key
+    [team, manage] = useState(false)
+  async function loadSites() {
     try {
-      const a = await request('sites')
-      setAuth(a)
+      setAuth(await request('sites'))
       msg('')
     } catch (e: any) {
-      if (key !== 'local-demo') msg(e.message)
-    } finally {
-      set(false)
+      msg(e.message)
     }
   }
   useEffect(() => {
-    void login('local-demo')
+    let active = true,
+      first = true
+    const check = async () => {
+      try {
+        const { user } = await request('me')
+        if (!active) return
+        setMe(user)
+        if (!user) {
+          setAuth(undefined)
+          manage(false)
+          newSite(false)
+          first = true
+          return
+        }
+        if (first) {
+          first = false
+          await loadSites()
+        }
+      } catch {
+        if (active) setMe(null)
+      }
+    }
+    void check()
+    window.addEventListener('focus', check)
+    window.addEventListener('wv-access', check)
+    const timer = setInterval(check, 60000)
+    return () => {
+      active = false
+      clearInterval(timer)
+      window.removeEventListener('focus', check)
+      window.removeEventListener('wv-access', check)
+    }
   }, [])
-  const leave = () => {
-    credential = ''
-    setAuth(undefined)
-    pick('')
+  async function leave() {
+    try {
+      await request('logout', {}, 'POST')
+      location.replace('/')
+    } catch {
+      window.alert('Could not sign out. Please try again.')
+    }
   }
-  if (pending) return <State busy />
+  if (me === undefined) return null
+  if (!me) return <Login />
   if (!auth)
-    return (
+    return error ? (
       <div className="gate">
-        <form
-          className="panel pad"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void login(String(new FormData(e.currentTarget).get('key')))
-          }}
-        >
-          <Logo />
-          <h2>Sign in to your dashboard</h2>
-          <label>
-            Access key
-            <input required type="password" name="key" autoComplete="off" />
-          </label>
-          <button className="primary">
-            Continue <ArrowRight />
-          </button>
-          <p className="error">{error}</p>
-        </form>
+        <button onClick={loadSites}>Retry</button>
       </div>
-    )
+    ) : null
+  const users =
+    me.role === 'admin' ? (
+      <button onClick={() => manage(true)}>
+        <UserCog />
+        Users
+      </button>
+    ) : null
   const sites: Row[] = auth.sites.filter((s: Row) => !['stats', 'server'].includes(s.role))
   const current: Row | undefined =
     sites.find((s) => s.site === site) ||
@@ -151,7 +158,7 @@ function App() {
                 codes: ['google', 'email', 'cpc', 'newsletter'],
               },
             })
-            await login(credential)
+            await loadSites()
             pick(String(f.get('site')))
             newSite(false)
           } catch (e: any) {
@@ -191,21 +198,21 @@ function App() {
           demo={auth.demo}
           add={() => newSite(true)}
           leave={leave}
+          users={users}
+          email={me.email}
         />
       ) : (
         <div className="gate">
           <div>
             <Logo />
-            {auth.owner ? (
-              <button onClick={() => newSite(true)}>Register your first site</button>
-            ) : (
-              <p>API-only key. Sign in with an analyst or reviewer key.</p>
-            )}
+            <button onClick={() => newSite(true)}>Register your first site</button>
+            {users}
             <button onClick={leave}>Sign out</button>
           </div>
         </div>
       )}
       {add && modal}
+      {team && me.role === 'admin' && <UsersDialog me={me} close={() => manage(false)} />}
     </>
   )
 }
@@ -224,7 +231,11 @@ function Dashboard({
   demo,
   add,
   leave,
+  users,
+  email,
 }: {
+  users: ReactNode
+  email: string
   site: Row
   sites: Row[]
   pick: (s: string) => void
@@ -416,6 +427,8 @@ function Dashboard({
         </nav>
         <div className="sidefoot">
           {navs(['Settings'])}
+          {users}
+          <small title={email}>{email}</small>
           <button onClick={leave}>
             <LogOut />
             Sign out

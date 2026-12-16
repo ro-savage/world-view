@@ -26,7 +26,7 @@ try {
   await page.locator('a.card').first().click()
   await page.waitForTimeout(1000)
   const r = await fetch(origin + '/api/v1/events/replay/' + id, {
-    headers: { authorization: 'Bearer local-demo' },
+    headers: { authorization: 'Bearer ' + process.env.WV_ADMIN_KEY },
   })
   const data = await r.json()
   if (!data.complete || !data.frames.some((f) => f.change.kind === 'Patch')) throw Error('Missing replay')

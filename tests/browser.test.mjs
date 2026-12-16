@@ -1,3 +1,4 @@
+import { signIn } from './support/google.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
@@ -87,7 +88,10 @@ test('real Turbo filter, rrweb redaction, seeking, permissions and deletion', as
     'End',
   )
   const read = async (method = 'GET') =>
-    fetch(origin + '/api/v1/events/replay/' + id, { method, headers: { authorization: 'Bearer local-demo' } })
+    fetch(origin + '/api/v1/events/replay/' + id, {
+      method,
+      headers: { authorization: 'Bearer ' + process.env.WV_ADMIN_KEY },
+    })
   const r = await read()
   assert.equal(r.status, 200)
   const data = await r.json()
@@ -132,7 +136,7 @@ test('real Turbo filter, rrweb redaction, seeking, permissions and deletion', as
   await seek(0)
   assert.equal(await cards.count(), 8)
   if (process.env.WV_UI === '1') {
-    await host.goto(origin + '/')
+    await signIn(host)
     await host.getByRole('button', { name: 'Replays', exact: true }).click()
     await host.locator('tbody').getByText('Play').first().click({ timeout: 15000 })
     await host.locator('.modal .primary:enabled').click()
@@ -212,7 +216,7 @@ test('desktop input masking, deployment boundary and forget', async (t) => {
   await page.locator('a.card').first().click()
   await page.waitForTimeout(600)
   const link = origin + '/api/v1/events/replay/' + id
-  const read = () => fetch(link, { headers: { authorization: 'Bearer local-demo' } })
+  const read = () => fetch(link, { headers: { authorization: 'Bearer ' + process.env.WV_ADMIN_KEY } })
   const data = await (await read()).json()
   assert.equal(data.manifest.page, '/lab/')
   assert.equal(data.frames[0].change.width, 1440)

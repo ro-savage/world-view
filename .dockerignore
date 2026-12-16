@@ -1,0 +1,9 @@
+**
+!Cargo.*
+!src/**
+!sql/**
+!scripts/**
+!web/**
+!package*.json
+!tsconfig.json
+!deploy/forward.ts

@@ -1,0 +1,698 @@
+import { createRoot } from 'react-dom/client'
+import { useState, useEffect, type ReactNode } from 'react'
+import {
+  Activity,
+  ArrowRight,
+  CalendarDays,
+  ChevronDown,
+  ChevronsUpDown,
+  Compass,
+  FileText,
+  Funnel,
+  Globe2,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  MousePointer2,
+  PlaySquare,
+  Plus,
+  Radio,
+  RefreshCw,
+  Search,
+  Settings2,
+  SlidersHorizontal,
+  Target,
+  Users,
+  X,
+  Clock3,
+  Bookmark,
+  ChartNoAxesCombined,
+} from 'lucide-react'
+import './app.css'
+import { type Ctx, type Row, Panel, State, Modal, Pick, Table, day, short, totals, useData, n } from './ui'
+import { Overview } from './overview'
+import { Sessions, History, Replay, Live } from './history'
+import { Visitors, Goals, Content, Sources, Performance, Marketing } from './reports'
+import { Settings } from './settings'
+const icons = {
+  Overview: LayoutDashboard,
+  'Real time': Radio,
+  Acquisition: Compass,
+  Content: FileText,
+  Audience: Users,
+  Performance: Activity,
+  Goals: Target,
+  'SEO & GEO': Search,
+  'Google Ads': MousePointer2,
+  Sessions: Clock3,
+  Replays: PlaySquare,
+  Archive: ChartNoAxesCombined,
+  Settings: Settings2,
+}
+let credential = ''
+async function request(path: string, data?: any, method?: string) {
+  const response = await fetch('/api/v1/' + path, {
+    method: method || (data ? 'POST' : 'GET'),
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + credential },
+    body: JSON.stringify(data),
+    credentials: 'omit',
+  })
+  if (!response.ok)
+    throw Error(
+      response.status === 403
+        ? 'Access denied for this key'
+        : (await response.text()).slice(0, 150) || 'Request failed',
+    )
+  return response.json()
+}
+function App() {
+  const [auth, setAuth] = useState<Row>(),
+    [error, msg] = useState(''),
+    [site, pick] = useState(''),
+    [add, newSite] = useState(false),
+    [pending, set] = useState(true)
+  async function login(key: string) {
+    credential = key
+    try {
+      const a = await request('sites')
+      setAuth(a)
+      msg('')
+    } catch (e: any) {
+      if (key !== 'local-demo') msg(e.message)
+    } finally {
+      set(false)
+    }
+  }
+  useEffect(() => {
+    void login('local-demo')
+  }, [])
+  const leave = () => {
+    credential = ''
+    setAuth(undefined)
+    pick('')
+  }
+  if (pending) return <State busy />
+  if (!auth)
+    return (
+      <div className="gate">
+        <form
+          className="panel pad"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void login(String(new FormData(e.currentTarget).get('key')))
+          }}
+        >
+          <Logo />
+          <h2>Sign in to your dashboard</h2>
+          <label>
+            Access key
+            <input required type="password" name="key" autoComplete="off" />
+          </label>
+          <button className="primary">
+            Continue <ArrowRight />
+          </button>
+          <p className="error">{error}</p>
+        </form>
+      </div>
+    )
+  const sites: Row[] = auth.sites.filter((s: Row) => !['stats', 'server'].includes(s.role))
+  const current: Row | undefined =
+    sites.find((s) => s.site === site) ||
+    (auth.demo ? sites.find((s) => s.site === 'events') : undefined) ||
+    sites[0]
+  const modal = (
+    <Modal title="Register a website" close={() => newSite(false)}>
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault()
+          const f = new FormData(e.currentTarget)
+          try {
+            await request('sites', {
+              site: f.get('site'),
+              zone: f.get('zone'),
+              policy: {
+                host: f.get('host'),
+                enabled: true,
+                recognize: false,
+                routes: { '/': 0 },
+                domains: [
+                  'google.com',
+                  'google.co.nz',
+                  'chatgpt.com',
+                  'claude.ai',
+                  'bing.com',
+                  'perplexity.ai',
+                  'gemini.google.com',
+                  'copilot.microsoft.com',
+                  'linkedin.com',
+                  'facebook.com',
+                  'youtube.com',
+                ],
+                codes: ['google', 'email', 'cpc', 'newsletter'],
+              },
+            })
+            await login(credential)
+            pick(String(f.get('site')))
+            newSite(false)
+          } catch (e: any) {
+            msg(e.message)
+          }
+        }}
+      >
+        <label>
+          Site ID
+          <input required name="site" pattern="[a-z0-9_-]+" placeholder="events-nz" />
+        </label>
+        <label>
+          Hostname
+          <input name="host" required placeholder="example.org" />
+        </label>
+        <label>
+          Reporting timezone
+          <input required name="zone" defaultValue="Pacific/Auckland" />
+        </label>
+        <p>
+          Starts with page-only measurement on /. Review your routes and recognition settings before
+          installation.
+        </p>
+        <button className="primary">Register site</button>
+        <p className="error">{error}</p>
+      </form>
+    </Modal>
+  )
+  return (
+    <>
+      {current ? (
+        <Dashboard
+          key={current.site}
+          site={current}
+          sites={sites}
+          pick={pick}
+          demo={auth.demo}
+          add={() => newSite(true)}
+          leave={leave}
+        />
+      ) : (
+        <div className="gate">
+          <div>
+            <Logo />
+            {auth.owner ? (
+              <button onClick={() => newSite(true)}>Register your first site</button>
+            ) : (
+              <p>API-only key. Sign in with an analyst or reviewer key.</p>
+            )}
+            <button onClick={leave}>Sign out</button>
+          </div>
+        </div>
+      )}
+      {add && modal}
+    </>
+  )
+}
+function Logo() {
+  return (
+    <div className="logo">
+      <img src="/mark.svg" alt="" />
+      World View
+    </div>
+  )
+}
+function Dashboard({
+  site,
+  sites,
+  pick,
+  demo,
+  add,
+  leave,
+}: {
+  site: Row
+  sites: Row[]
+  pick: (s: string) => void
+  demo: boolean
+  add: () => void
+  leave: () => void
+}) {
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: site.zone }).format(new Date())
+  const [page, nav] = useState('Overview'),
+    [range, dates] = useState<Row>({ start: day(today, -7), end: day(today, -1) }),
+    [filters, filter] = useState<Row>({})
+  const [menu, toggle] = useState(false),
+    [popup, show] = useState(''),
+    [revision, bump] = useState(0),
+    [person, inspect] = useState(''),
+    [recording, play] = useState(''),
+    [notice, alert] = useState('')
+  const [dimension, select] = useState('channel')
+  const api = (path: string, body?: any, method?: string) => request(site.site + '/' + path, body, method)
+  const reload = () => bump((v) => v + 1)
+  const go = (next: string) => {
+    nav(next)
+    toggle(false)
+    show('')
+    if (next === 'Replays' && range.end !== today) dates({ start: day(today, -6), end: today })
+    window.scrollTo(0, 0)
+  }
+  const { data: settings, error } = useData<Row>(() => api('settings'), [revision])
+  const {
+    data: report,
+    busy,
+    error: problem,
+  } = useData<Row>(() => api('report', { ...range, filters }), [range, filters, revision])
+  useEffect(() => {
+    if (notice) {
+      const id = setTimeout(() => alert(''), 4500)
+      return () => clearTimeout(id)
+    }
+  }, [notice])
+  const apply = (d: string, v: string) => {
+    filter({ ...filters, [d]: v })
+    show('')
+    window.scrollTo(0, 0)
+  }
+  const c: Ctx = {
+    site,
+    settings: settings!,
+    report: report!,
+    range,
+    filters,
+    apply,
+    go,
+    api,
+    reload,
+    inspect,
+    play,
+    demo,
+    alert,
+  }
+  const title = (s: Row) =>
+    demo && s.site === 'events' ? 'techevents.co.nz' : demo && s.site === 'journal' ? 'fieldnotes.nz' : s.host
+  const dateLabel =
+    range.end === day(today, -1) && range.start === day(today, -7)
+      ? 'Last 7 days'
+      : range.end === today && range.start === today
+        ? 'Today'
+        : short(range.start) + ' – ' + short(range.end)
+  const controls = !['Settings', 'Real time'].includes(page)
+  const filterable = controls && !['SEO & GEO', 'Google Ads', 'Archive'].includes(page)
+  const navs = (names: string[]) =>
+    names.map((name) => {
+      const Icon = icons[name as keyof typeof icons]
+      return (
+        <button key={name} className={page === name ? 'selected' : ''} onClick={() => go(name)}>
+          <Icon />
+          {name}
+        </button>
+      )
+    })
+  const saved = settings?.data.saved || []
+  const save = async (kind: string, data: Row) => {
+    const name = prompt(kind === 'segment' ? 'Segment name' : 'Annotation')
+    if (name)
+      try {
+        await api('saved', { name, kind, data })
+        show('')
+        reload()
+      } catch (e: any) {
+        alert(e.message)
+      }
+  }
+  const close = () => show('')
+  const content = () => {
+    if (error || !settings) return <State error={error} busy={!error} />
+    if (page === 'Settings') return <Settings ctx={c} key={revision} />
+    if (page === 'Real time') return <Live ctx={c} />
+    if (!report) return <State busy={busy} error={problem} />
+    if (
+      !totals(report).views &&
+      ['Overview', 'Acquisition', 'Content', 'Audience', 'Performance'].includes(page)
+    )
+      return (
+        <Panel title="No measured views">
+          <div className="pad">
+            <p>
+              There are no matching observations for these dates. Check the last receipt or review the
+              installation.
+            </p>
+            <div className="tools">
+              <button onClick={() => go('Real time')}>Check real time</button>
+              <button onClick={() => go('Settings')}>Installation</button>
+            </div>
+          </div>
+        </Panel>
+      )
+    switch (page) {
+      case 'Acquisition':
+        return <Sources ctx={c} />
+      case 'Content':
+        return <Content ctx={c} />
+      case 'Audience':
+        return <Visitors ctx={c} />
+      case 'Performance':
+        return <Performance ctx={c} />
+      case 'Goals':
+        return <Goals ctx={c} />
+      case 'Sessions':
+      case 'Replays':
+        return <Sessions key={page} ctx={c} only={page === 'Replays'} />
+      case 'Google Ads':
+      case 'SEO & GEO':
+        return <Marketing key={page} ctx={c} ads={page === 'Google Ads'} />
+      case 'Archive':
+        return (
+          <>
+            <Panel
+              title="Monthly totals"
+              caption="Distinct counts for entire calendar months. Choose dates that include the first of the month."
+            >
+              <Table
+                cols={['Month', 'Browsers', 'Sessions', 'Views', 'Returning']}
+                rows={(report.monthly || []).map((r: Row) => [
+                  r.month_start.slice(0, 7),
+                  n(r.totals.browsers),
+                  n(r.totals.sessions),
+                  n(r.totals.views),
+                  n(r.totals.repeat_visit),
+                ])}
+              />
+            </Panel>
+            <Panel
+              title="Historical daily totals"
+              caption="Finalised before detail expiry. Daily browser counts cannot be added across days."
+            >
+              <Table
+                cols={['Date', 'Browsers', 'Sessions', 'Views', 'Returning']}
+                rows={(report.archive || []).map((r: Row) => [
+                  r.day,
+                  n(r.totals.browsers),
+                  n(r.totals.sessions),
+                  n(r.totals.views),
+                  n(r.totals.repeat_visit),
+                ])}
+              />
+            </Panel>
+          </>
+        )
+      default:
+        return <Overview ctx={c} />
+    }
+  }
+  return (
+    <div className="shell">
+      {menu && <div className="shade" onClick={() => toggle(false)} />}
+      <aside className={menu ? 'open' : ''}>
+        <Logo />
+        <button className="site" onClick={() => show('sites')}>
+          <span className="avatar">{title(site)[0].toUpperCase()}</span>
+          <span>{title(site)}</span>
+          <ChevronsUpDown />
+        </button>
+        <nav>
+          <h4>Analytics</h4>
+          {navs(['Overview', 'Real time', 'Acquisition', 'Content', 'Audience', 'Performance', 'Goals'])}
+          <h4>Search & ads</h4>
+          {navs(['SEO & GEO', 'Google Ads'])}
+          <h4>Explore</h4>
+          {navs(['Sessions', 'Replays', 'Archive'])}
+        </nav>
+        <div className="sidefoot">
+          {navs(['Settings'])}
+          <button onClick={leave}>
+            <LogOut />
+            Sign out
+          </button>
+        </div>
+      </aside>
+      <main>
+        <div className="mobile">
+          <button className="bare" aria-label="Open menu" onClick={() => toggle(true)}>
+            <Menu />
+          </button>
+          <Logo />
+        </div>
+        <div className="crumb">
+          <Globe2 />
+          {title(site)}
+          <span>/</span>
+          {page}
+          {demo && <span className="demo">Synthetic data</span>}
+          <button className="bare right" onClick={reload} aria-label="Refresh">
+            <RefreshCw />
+          </button>
+        </div>
+        <div className="headline">
+          <h1>{page}</h1>
+          <div className="tools">
+            {filterable && (
+              <button onClick={() => show('filter')}>
+                <SlidersHorizontal /> Filters
+              </button>
+            )}
+            {controls && (
+              <button onClick={() => show('dates')}>
+                <CalendarDays />
+                {dateLabel}
+                <ChevronDown />
+              </button>
+            )}
+          </div>
+        </div>
+        {filterable && Object.keys(filters).length > 0 && (
+          <div className="tools">
+            {Object.entries(filters).map(([d, v]) => (
+              <button
+                key={d}
+                className="filter"
+                onClick={() => {
+                  const next = { ...filters }
+                  delete next[d]
+                  filter(next)
+                }}
+              >
+                {d} · {v}
+                <X />
+              </button>
+            ))}
+            <button className="bare" onClick={() => filter({})}>
+              Reset
+            </button>
+            <button className="bare" onClick={() => save('segment', filters)}>
+              <Bookmark /> Save
+            </button>
+          </div>
+        )}
+        {range.end === today && controls && (
+          <p className="info">Today is still in progress. The comparison stops at the same local time.</p>
+        )}
+        {content()}
+        {report && filterable && (
+          <details className="definitions">
+            <summary>Coverage & metric definitions</summary>
+            <p>
+              Site dates in {site.zone}. Counts reflect received views. Missing dates can mean no visits or a
+              collection gap. A session ends after 30 minutes of inactivity. Browser counts use site-specific
+              recognition. A bounce has one view and no engagement goal. Active time is measured in visible,
+              recently active intervals. Report filters include matching sessions and their pages. The trend
+              counts distinct browsers per day.
+            </p>
+            <p>
+              {n(totals(report).anonymous)} unrecognised views · Exclusions{' '}
+              {Object.entries(report.exclusions || {})
+                .map(([k, v]) => k + ' ' + v)
+                .join(', ') || 'none reported'}
+            </p>
+          </details>
+        )}
+      </main>
+      {popup === 'sites' && (
+        <Modal title="Websites" close={close} wide>
+          <Portfolio range={range} />
+          {sites.map((s) => (
+            <button
+              key={s.site}
+              className="option"
+              onClick={() => {
+                pick(s.site)
+                close()
+                toggle(false)
+              }}
+            >
+              <Globe2 />
+              {title(s)} <small>{s.site}</small>
+            </button>
+          ))}
+          {site.role === 'owner' && (
+            <button
+              onClick={() => {
+                close()
+                add()
+              }}
+            >
+              <Plus /> Website
+            </button>
+          )}
+        </Modal>
+      )}
+      {popup === 'dates' && (
+        <Modal title="Reporting period" close={close}>
+          <div className="tools">
+            {[1, 7, 14, 30, 60, 90].map((v) => (
+              <button
+                key={v}
+                onClick={() => {
+                  dates(
+                    v === 1 ? { start: today, end: today } : { start: day(today, -v), end: day(today, -1) },
+                  )
+                  close()
+                }}
+              >
+                {v === 1 ? 'Today' : v + ' days'}
+              </button>
+            ))}
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              const d = Object.fromEntries(new FormData(e.currentTarget))
+              if (d.start <= d.end) {
+                dates(d)
+                close()
+              } else alert('Choose a later end date')
+            }}
+          >
+            <div className="fields">
+              {['start', 'end'].map((k) => (
+                <label key={k}>
+                  {k}
+                  <input name={k} type="date" required defaultValue={range[k]} max={today} />
+                </label>
+              ))}
+            </div>
+            <p>Compared with the previous period in {site.zone}.</p>
+            <button className="primary">Apply dates</button>
+          </form>
+        </Modal>
+      )}
+      {popup === 'filter' && (
+        <Modal title="Filter sessions" close={close}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              apply(dimension, String(new FormData(e.currentTarget).get('value')))
+            }}
+          >
+            <label>
+              Dimension
+              <Pick
+                options={[
+                  'channel',
+                  'without',
+                  'domain',
+                  'source',
+                  'medium',
+                  'campaign',
+                  'content',
+                  'term',
+                  'group',
+                  'landing',
+                  'page',
+                  'route',
+                  'exit',
+                  'device',
+                  'browser',
+                  'os',
+                  'language',
+                  'country',
+                  'region',
+                  'city',
+                  'release',
+                  'goal',
+                  'action',
+                  'return',
+                  'original',
+                ]}
+                value={dimension}
+                set={select}
+              />
+            </label>
+            <label>
+              {dimension === 'without' ? 'Exclude channel' : 'Equals'}
+              <input
+                key={dimension}
+                name="value"
+                list="values"
+                required
+                placeholder="Select or enter a value"
+              />
+              <datalist id="values">
+                {(report?.breakdown || [])
+                  .filter((b: Row) => b.dimension === (dimension === 'without' ? 'channel' : dimension))
+                  .map((b: Row) => (
+                    <option key={b.label}>{b.label}</option>
+                  ))}
+                {dimension === 'goal' &&
+                  report?.goals?.map((g: Row) => <option key={g.name}>{g.name}</option>)}
+              </datalist>
+            </label>
+            <button className="primary">Apply filter</button>
+          </form>
+          <h3>Saved segments</h3>
+          {saved
+            .filter((s: Row) => s.kind === 'segment')
+            .map((s: Row) => (
+              <button
+                key={s.name}
+                className="option"
+                onClick={() => {
+                  filter(s.data)
+                  close()
+                }}
+              >
+                <Funnel />
+                {s.name}
+              </button>
+            ))}
+          <button onClick={() => save('note', { day: range.end })}>Annotate {short(range.end)}</button>
+        </Modal>
+      )}
+      {person && <History ctx={c} id={person} close={() => inspect('')} />}
+      {recording && (
+        <Replay
+          key={recording}
+          ctx={c}
+          id={recording}
+          close={() => {
+            play('')
+            inspect('')
+          }}
+        />
+      )}
+      {notice && (
+        <div className="toast" role="status">
+          {notice}
+        </div>
+      )}
+    </div>
+  )
+}
+function Portfolio({ range }: { range: Row }) {
+  const { data, error, busy } = useData<Row[]>(() => request('portfolio', range), [range])
+  if (!data) return <State busy={busy} error={error} />
+  const sum = (key: string) => n(data.reduce((v, r) => v + r[key], 0))
+  return (
+    <>
+      <p>
+        {short(range.start)} – {short(range.end)} · Local dates per site. Browser counts are summed across
+        sites.
+      </p>
+      <Table
+        cols={['Site', 'Browsers', 'Sessions', 'Views']}
+        rows={[
+          ...data.map((r) => [r.site, n(r.browsers), n(r.sessions), n(r.views)]),
+          [<b>All sites</b>, sum('browsers'), sum('sessions'), sum('views')],
+        ]}
+      />
+      <h3>Switch site</h3>
+    </>
+  )
+}
+createRoot(document.getElementById('app')!).render(<App />)

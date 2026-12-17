@@ -4,7 +4,7 @@ Run one World View service per environment. Serve the dashboard over HTTPS. Goog
 
 ## Google login
 
-1. In [Google Cloud](https://console.cloud.google.com/auth/clients), configure the Google Auth Platform audience and create an OAuth client of type **Web application**. Use a separate client from the optional Ads and Search Console imports. Only the `openid` and `email` scopes are requested.
+1. In [Google Cloud](https://console.cloud.google.com/auth/clients), configure the Google Auth Platform audience and create an OAuth client of type **Web application**. Sign-in requests only `openid` and `email`. The optional Search Console connection uses a separate consent step on the same client. Use a separate client for file-based imports.
 2. Register the exact authorized redirect URI for each environment. Local preview uses `http://127.0.0.1:7340/auth/google/callback`. For a dashboard at `https://dashboard.example.org`, use `https://dashboard.example.org/auth/google/callback`. See [Google's web application flow](https://developers.google.com/identity/protocols/oauth2/web-server). If the Google app has a restricted audience, users also need to be eligible there.
 3. Copy [login.env.example](../deploy/login.env.example) to `.env.login` in the project root. Set the four values below. The preview reads this file. The Docker examples supply it with `--env-file`. Restrict it to the operator, keep it out of source control and use a secret manager for production.
 4. Start the service. Sign in at the configured dashboard origin with the reserved account. Open **Users**, enter the person's primary Google account email, select **User** or **Admin** and click **Invite**. Share the dashboard address yourself. There is no invitation link, mail delivery or password setup.
@@ -22,7 +22,7 @@ When the user list is empty, startup reserves the first admin address before ser
 
 Addresses are trimmed and compared case-insensitively. Aliases, Gmail dots and plus suffixes remain distinct. The first successful login attaches the verified address to Google's stable account ID. A different Google account cannot take over the invitation later. Google [explains the limits of third-party email verification](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token). Confirm ownership separately before inviting non-Gmail addresses outside Google Workspace.
 
-Both roles have full, installation-wide website access, including modifying sites, viewing replays and managing scoped API keys. Only admins can list users, invite, change roles and remove accounts. An admin cannot remove or demote themselves. Removing an account ends its dashboard sessions. Revoke any separately issued API keys as part of offboarding.
+Both roles have full, installation-wide website access, including modifying sites, viewing replays and managing scoped API keys. Only admins can manage Search Console connections, list users, invite, change roles and remove accounts. An admin cannot remove or demote themselves. Removing an account ends its dashboard sessions. Revoke any separately issued API keys as part of offboarding.
 
 Login uses a ten-minute, browser-bound, single-use authorization request. The server exchanges the code with PKCE, checks Google's signature, audience, issuer, expiry, nonce and verified email, then issues an opaque seven-day HttpOnly cookie. Credentials and Google tokens never enter dashboard JavaScript. The signed-out page only displays the Google button. Denied or cancelled sign-ins return there. If login is unavailable, check the server startup log, Google redirect URI and invited address. Never log callback query parameters, cookies, authorization headers or tokens at the proxy.
 
@@ -128,7 +128,15 @@ The player reconstructs a restricted rrweb stream, including snapshots, DOM chan
 
 Recording is capped at 30 minutes, 360 chunks and approximately 4 MB compressed per view. A chunk is limited to 512,000 bytes expanded and under 110,000 stored. Gaps stop playback at the last contiguous chunk. The player automatically continues to the next captured page when there is an explicit same-tab link and the current segment is complete. It stops on gaps or unrelated tabs. Reviewers can also select segments manually. Use the metadata to track dropped or partial uploads. Sampling and compression can change with device and content. Measure real bytes per minute in **Replays** before raising a rate.
 
-## Google reporting
+## Search Console from Settings
+
+Enable the Google Search Console API in the dashboard OAuth project. Set a stable `WV_SEARCH_KEY` secret generated with `openssl rand -hex 32`. Store it separately from the database. Losing it requires reconnecting. Google login and Search Console share the registered callback. An external OAuth project in Testing can issue [refresh tokens lasting only seven days](https://developers.google.com/identity/protocols/oauth2#expiration).
+
+In **Settings → Google Search Console**, a dashboard admin requests offline access with the [read-only scope](https://developers.google.com/webmaster-tools/v1/how-tos/authorizing). Choose a matching domain or root URL property within ten minutes, select 7, 28 or 90 days and start the import. Only verified access for the exact configured host is offered. Google generative results are optional and included in the overall totals. Eligible landing pages include approved numeric paths. Query text is off by default. Opting in stores all queries returned by Google, including low-volume terms, for report viewers. This can include personal information. Imported data has no automatic expiry.
+
+The server encrypts refresh tokens with AES-256-GCM. Disconnect removes the local credential and stops imports. Past reports remain. Revoke Google's grant separately in the Google account if needed. Reconnect to change import choices. Use **SEO & GEO → Sync dates** for other ranges or interrupted jobs. The daily refresh covers the previous seven days.
+
+## File-based Google reporting
 
 Use read-only accounts and server-held OAuth refresh tokens. Obtain the appropriate access for the [Search Analytics API](https://developers.google.com/webmaster-tools/v1/searchanalytics/query) and [Google Ads reporting](https://developers.google.com/google-ads/api/rest/common/search). Ads also needs a developer token. Set `WV_GOOGLE_ID`, `WV_GOOGLE_SECRET` and `WV_GOOGLE_FILE` to a read-only mounted JSON file path. Never build the file into the image. Each entry belongs to one World View site.
 

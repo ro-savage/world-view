@@ -186,8 +186,8 @@ fn key(h: &HeaderMap) -> &str {
         .and_then(|x| x.strip_prefix("Bearer "))
         .unwrap_or("")
 }
-// Both dashboard roles have identical site permissions. Only the global
-// user-management endpoints distinguish human admins from regular users.
+// Both dashboard roles have identical site permissions. User management and
+// Search Console consent separately require a human dashboard admin.
 async fn operator(a: &App, h: &HeaderMap) -> Result<Option<String>> {
     if !a.root.is_empty() && digest("", key(h)) == digest("", &a.root) {
         return Ok(Some("owner".into()));

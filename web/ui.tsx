@@ -19,6 +19,7 @@ import {
 } from 'lucide-react'
 export type Row = Record<string, any>
 export type Ctx = {
+  admin: boolean
   site: Row
   settings: Row
   report: Row

@@ -30,6 +30,35 @@ function start() {
       codes.set(code, JSON.parse(body))
       return res.end(JSON.stringify({ code }))
     }
+    if (
+      url.pathname.startsWith('/webmasters/v3/sites') &&
+      req.headers.authorization === 'Bearer fixture-access'
+    ) {
+      if (req.method === 'GET')
+        return res.end(
+          JSON.stringify({
+            siteEntry: [
+              { siteUrl: 'sc-domain:127.0.0.1', permissionLevel: 'siteOwner' },
+              { siteUrl: 'sc-domain:other.test', permissionLevel: 'siteOwner' },
+              { siteUrl: 'https://127.0.0.1/', permissionLevel: 'siteUnverifiedUser' },
+            ],
+          }),
+        )
+      const { dimensions, scope } = JSON.parse(body)
+      return res.end(
+        JSON.stringify({
+          rows: [
+            {
+              keys: [dimensions[0] === 'query' ? 'local meetup' : 'US'],
+              clicks: scope === 'generativeAi' ? 2 : 4,
+              impressions: 7,
+            },
+          ],
+        }),
+      )
+    }
+    if (url.pathname === '/token' && new URLSearchParams(body).get('refresh_token') === 'fixture-refresh')
+      return res.end(JSON.stringify({ access_token: 'fixture-access' }))
     if (url.pathname !== '/token') return res.writeHead(404).end()
     const form = Object.fromEntries(new URLSearchParams(body)),
       record = codes.get(form.code)
@@ -45,6 +74,14 @@ function start() {
         .digest('base64url') !== record.challenge
     )
       return res.writeHead(400).end()
+    if (record.search)
+      return res.end(
+        JSON.stringify({
+          access_token: 'fixture-access',
+          refresh_token: 'fixture-refresh',
+          scope: 'https://www.googleapis.com/auth/webmasters.readonly',
+        }),
+      )
     const now = Math.floor(Date.now() / 1000)
     const claims = {
       iss: 'https://accounts.google.com',
@@ -66,14 +103,17 @@ function start() {
 }
 if (process.argv[2] === '--serve' && import.meta.url === pathToFileURL(process.argv[1]).href) start()
 
-export async function issue(redirect, email = admin, changes = {}, invalidSignature = false) {
+export async function issue(redirect, email = admin, changes = {}, invalidSignature = false, search = false) {
   const target = new URL(redirect),
     q = target.searchParams
   assert.equal(target.origin, 'https://accounts.google.com')
   assert.equal(q.get('redirect_uri'), origin + '/auth/google/callback')
-  assert.equal(q.get('scope'), 'openid email')
+  assert.equal(
+    q.get('scope'),
+    search ? 'https://www.googleapis.com/auth/webmasters.readonly' : 'openid email',
+  )
   assert.equal(q.get('code_challenge_method'), 'S256')
-  assert.ok(q.get('state') && q.get('nonce') && q.get('code_challenge'))
+  assert.ok(q.get('state') && (search || q.get('nonce')) && q.get('code_challenge'))
   const { code } = await (
     await fetch(provider() + '/issue', {
       method: 'POST',
@@ -83,6 +123,7 @@ export async function issue(redirect, email = admin, changes = {}, invalidSignat
         challenge: q.get('code_challenge'),
         changes,
         invalidSignature,
+        search,
       }),
     })
   ).json()

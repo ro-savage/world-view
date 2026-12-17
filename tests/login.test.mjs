@@ -81,6 +81,13 @@ test('admin invites and changes roles, user can manage sites, removal immediatel
   assert.equal(list.find((u) => u.id === id).active, false)
   const user = await login('person@example.test')
   assert.ok(user)
+  for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {
+    const config = { account: 'sc-domain:127.0.0.1', days: 7, queries: false, generative: true }
+    assert.equal(
+      (await api(user, 'events/search-console', method, method === 'PUT' ? config : undefined)).status,
+      403,
+    )
+  }
   assert.equal((await api(user, 'users')).status, 403)
   assert.equal((await api(user, 'users', 'POST', { email: 'no@example.test', role: 'user' })).status, 403)
   assert.equal((await api(user, 'users/' + me.id, 'DELETE')).status, 403)
@@ -196,4 +203,72 @@ test('fresh page-only site shows today on first load and updates on returning to
     timeout: 5000,
   })
   await page.screenshot({ path: 'dist/first-day.png' })
+})
+
+test('Search Console binds offline access to an admin session and imports only the chosen property', async () => {
+  const session = await login('admin@example.test')
+  const other = await login('admin@example.test')
+  const path = 'events/search-console'
+  assert.equal((await api('', path, 'POST', {})).status, 403)
+  const start = await api(session, path, 'POST', {})
+  assert.equal(start.status, 200)
+  const url = new URL((await start.json()).url)
+  assert.equal(url.searchParams.get('scope'), 'https://www.googleapis.com/auth/webmasters.readonly')
+  assert.equal(url.searchParams.get('access_type'), 'offline')
+  const cookie = start.headers.getSetCookie()[0].split(';')[0]
+  const callback = await issue(url.href, 'search@example.test', {}, false, true)
+  const finishSearch = async (cookie) =>
+    (
+      await fetch(site + '/auth/google/callback', {
+        method: 'POST',
+        body: new URL(callback).searchParams,
+        headers: { cookie },
+        redirect: 'manual',
+      })
+    ).headers.get('location')
+  assert.match(await finishSearch(''), /failed/)
+  assert.match(await finishSearch(cookie), /choose/)
+  assert.match(await finishSearch(cookie), /failed/)
+  const status = async (who = session) => (await api(who, path)).json()
+  assert.deepEqual((await status(other)).properties, [])
+  const pending = await status()
+  assert.deepEqual(pending.properties, ['sc-domain:127.0.0.1'])
+  assert.ok(!JSON.stringify(pending).includes('fixture-refresh'))
+  const config = { account: pending.properties[0], generative: true, queries: true, days: 1 }
+  assert.equal((await api(other, path, 'PUT', config)).status, 400)
+  assert.equal((await api(session, path, 'PUT', { ...config, account: 'sc-domain:other.test' })).status, 400)
+  assert.equal((await api(session, path, 'PUT', config)).status, 200)
+  assert.equal((await status()).account, config.account)
+  for (let i = 0; i < 60 && !(await status()).refreshed; i++) await new Promise((r) => setTimeout(r, 100))
+  assert.ok((await status()).refreshed)
+  const day = new Date(Date.now() - 86400000).toISOString().slice(0, 10)
+  const report = await (await api(session, 'events/marketing', 'POST', { start: day, end: day })).json()
+  const facts = report.facts.filter((x) => x.account === config.account)
+  assert.equal(facts.find((x) => x.level === 'ai').clicks, 2)
+  assert.equal(facts.find((x) => x.level === 'query').label, 'local meetup')
+  assert.equal((await api(session, path, 'DELETE')).status, 200)
+  assert.equal((await status()).account, null)
+  assert.equal((await api(session, path, 'PUT', config)).status, 400)
+})
+
+test('admin can choose a Search Console property and disconnect from Settings', async (t) => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(6500)
+  await signIn(page)
+  await page.locator('aside').getByRole('button', { name: 'Settings' }).click()
+  await page.route('https://accounts.google.com/**', async (route) => {
+    const url = await issue(route.request().url(), 'search@example.test', {}, false, true)
+    await route.fulfill({ status: 302, headers: { location: url } })
+  })
+  await page.getByRole('button', { name: 'Connect Google Search Console' }).click()
+  await page.getByLabel('Search Console property').waitFor()
+  assert.equal(await page.getByLabel('Include search queries').isChecked(), false)
+  await page.getByLabel('Initial import').selectOption('7')
+  await page.getByRole('button', { name: 'Start import' }).click()
+  await page.getByText('sc-domain:127.0.0.1', { exact: true }).first().waitFor()
+  page.on('dialog', (dialog) => dialog.accept())
+  await page.getByRole('button', { name: 'Disconnect', exact: true }).click()
+  await page.getByRole('button', { name: 'Connect Google Search Console' }).waitFor()
 })

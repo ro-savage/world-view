@@ -54,7 +54,7 @@ function App() {
   const [auth, setAuth] = useState<Row>(),
     [me, setMe] = useState<Row | null>(),
     [error, msg] = useState(''),
-    [site, pick] = useState(''),
+    [site, pick] = useState(() => new URLSearchParams(location.search).get('site') || ''),
     [add, newSite] = useState(false),
     [team, manage] = useState(false)
   async function loadSites() {
@@ -244,7 +244,7 @@ function Dashboard({
   leave: () => void
 }) {
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: site.zone }).format(new Date())
-  const [page, nav] = useState('Overview'),
+  const [page, nav] = useState(new URLSearchParams(location.search).has('search') ? 'Settings' : 'Overview'),
     [range, dates] = useState<Row>({ start: day(today, -6), end: today }),
     [filters, filter] = useState<Row>({})
   const [menu, toggle] = useState(false),
@@ -285,6 +285,7 @@ function Dashboard({
     window.scrollTo(0, 0)
   }
   const c: Ctx = {
+    admin: Boolean(users),
     site,
     settings: settings!,
     report: report!,

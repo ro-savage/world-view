@@ -2753,6 +2753,7 @@ dependencies = [
  "jsonwebtoken",
  "maxminddb",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

@@ -13,6 +13,10 @@ struct Account {
     terms: Vec<String>,
     #[serde(default)]
     generative: bool,
+    #[serde(skip)]
+    connection: Option<Uuid>,
+    #[serde(skip)]
+    queries: bool,
 }
 fn accounts() -> anyhow::Result<Vec<Account>> {
     let Ok(file) = env::var("WV_GOOGLE_FILE") else {
@@ -27,6 +31,54 @@ fn accounts() -> anyhow::Result<Vec<Account>> {
         );
     }
     Ok(config)
+}
+pub fn file_search(site: &str) -> Result<bool> {
+    Ok(accounts()
+        .map_err(|_| Error::Bad("Check connector configuration"))?
+        .iter()
+        .any(|c| c.site == site && c.provider == "search"))
+}
+async fn connected(a: &App, site: Option<&str>) -> Result<Vec<Account>> {
+    let rows =
+        sqlx::query("select * from marketing.search_connections where $1::text is null or site=$1")
+            .bind(site)
+            .fetch_all(&a.db)
+            .await?;
+    rows.into_iter()
+        .map(|r| {
+            let site: String = r.get("site");
+            Ok(Account {
+                refresh_token: search::open(&site, r.get("sealed"))?,
+                site,
+                account: r.get("account"),
+                connection: Some(r.get("id")),
+                queries: r.get("queries"),
+                generative: r.get("generative"),
+                provider: "search".into(),
+                terms: vec![],
+                developer_token: None,
+                manager: None,
+            })
+        })
+        .collect()
+}
+pub async fn initial(a: &App, s: &str, days: i64) -> Result<()> {
+    let list = connected(a, Some(s)).await?;
+    let app = a.clone();
+    let today = Utc::now().date_naive();
+    tokio::spawn(async move {
+        for c in list {
+            for i in 1..=days {
+                if !run(&app, &c, today - Duration::days(i))
+                    .await
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        }
+    });
+    Ok(())
 }
 #[derive(Default)]
 struct Fact {
@@ -47,20 +99,21 @@ fn num(v: &Value) -> anyhow::Result<i64> {
         .context("metric")
 }
 fn term(c: &Account, s: &str, n: i64) -> Option<String> {
-    if n >= 10 && c.terms.iter().any(|x| x == s) {
+    if (c.queries && n > 0) || (n >= 10 && c.terms.iter().any(|x| x == s)) {
         Some(s.into())
     } else {
         None
     }
 }
 async fn search(
+    base: &str,
     client: &Client,
     c: &Account,
     bearer: &str,
     p: &Policy,
     day: NaiveDate,
 ) -> anyhow::Result<Vec<Fact>> {
-    let mut url = reqwest::Url::parse("https://www.googleapis.com/webmasters/v3/sites/")?;
+    let mut url = reqwest::Url::parse(base)?;
     url.path_segments_mut()
         .unwrap()
         .pop_if_empty()
@@ -78,6 +131,9 @@ async fn search(
         ("ai-page", "page"),
         ("ai-country", "country"),
     ] {
+        if level == "query" && !c.queries && c.terms.is_empty() {
+            continue;
+        }
         let ai = level.starts_with("ai");
         if ai && (!c.generative || day < NaiveDate::from_ymd_opt(2026, 5, 18).unwrap()) {
             continue;
@@ -119,7 +175,9 @@ async fn search(
                             continue;
                         };
                         if u.host_str() != Some(p.host.as_str())
+                            || p.denied(u.path())
                             || !(p.routes.contains_key(u.path())
+                                || p.numeric_pages.iter().any(|r| p.approved_page(r, u.path()))
                                 || p.pages.iter().any(|v| v == u.path()))
                         {
                             continue;
@@ -239,11 +297,35 @@ async fn import(a: &App, c: &Account, day: NaiveDate) -> anyhow::Result<()> {
         .timeout(std::time::Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
+    let (token_url, id, secret, base) = if let Some(connection) = c.connection {
+        ensure!(
+            sqlx::query_scalar::<_, bool>(
+                "select exists(select from marketing.search_connections where id=$1)"
+            )
+            .bind(connection)
+            .fetch_one(&a.db)
+            .await?
+        );
+        let login = a.login.as_ref().context("Dashboard OAuth client")?;
+        (
+            login.token_url.clone(),
+            login.client_id.clone(),
+            login.secret.clone(),
+            search::sites_url(login),
+        )
+    } else {
+        (
+            "https://oauth2.googleapis.com/token".into(),
+            env::var("WV_GOOGLE_ID")?,
+            env::var("WV_GOOGLE_SECRET")?,
+            "https://www.googleapis.com/webmasters/v3/sites".into(),
+        )
+    };
     let token = client
-        .post("https://oauth2.googleapis.com/token")
+        .post(token_url)
         .form(&[
-            ("client_id", env::var("WV_GOOGLE_ID")?),
-            ("client_secret", env::var("WV_GOOGLE_SECRET")?),
+            ("client_id", id),
+            ("client_secret", secret),
             ("refresh_token", c.refresh_token.clone()),
             ("grant_type", "refresh_token".into()),
         ])
@@ -257,11 +339,20 @@ async fn import(a: &App, c: &Account, day: NaiveDate) -> anyhow::Result<()> {
         .await
         .map_err(|_| anyhow::anyhow!("site"))?;
     let facts = if c.provider == "search" {
-        search(&client, c, bearer, &p, day).await?
+        if c.connection.is_some() {
+            ensure!(search::matches_host(&c.account, &p.host));
+        }
+        search(&base, &client, c, bearer, &p, day).await?
     } else {
         ads(&client, c, bearer, day).await?
     };
     let mut tx = a.reads.begin().await?;
+    if let Some(connection) = c.connection {
+        sqlx::query("select id from marketing.search_connections where id=$1 for share")
+            .bind(connection)
+            .fetch_one(&mut *tx)
+            .await?;
+    }
     // A scheduled refresh and an operator backfill may cover the same day.
     sqlx::query("select pg_advisory_xact_lock(hashtextextended($1,2))")
         .bind(format!("{}:{}:{}:{}", c.site, c.provider, c.account, day))
@@ -284,6 +375,17 @@ async fn import(a: &App, c: &Account, day: NaiveDate) -> anyhow::Result<()> {
 }
 async fn run(a: &App, c: &Account, day: NaiveDate) -> Result<bool> {
     let ok = import(a, c, day).await.is_ok();
+    // A cancelled backfill should not overwrite a new connection's run status.
+    if let Some(id) = c.connection
+        && !sqlx::query_scalar::<_, bool>(
+            "select exists(select from marketing.search_connections where id=$1)",
+        )
+        .bind(id)
+        .fetch_one(&a.db)
+        .await?
+    {
+        return Ok(false);
+    }
     sqlx::query("insert into marketing.runs values($1,$2,$3,$4,$5,now()) on conflict(site,provider,account,day) do update set at=now(),ok=excluded.ok").bind(&c.site).bind(&c.provider).bind(&c.account).bind(day).bind(ok).execute(&a.reads).await?;
     Ok(ok)
 }
@@ -291,10 +393,14 @@ pub async fn scheduled(a: &App) {
     if a.demo {
         return;
     }
-    let Ok(list) = accounts() else {
+    let Ok(mut list) = accounts() else {
         eprintln!("invalid reporting configuration");
         return;
     };
+    match connected(a, None).await {
+        Ok(connections) => list.extend(connections),
+        Err(_) => eprintln!("Search Console connections unavailable"),
+    }
     for c in list {
         for offset in 1..=7 {
             let day = Utc::now().date_naive() - Duration::days(offset);
@@ -319,11 +425,14 @@ pub async fn sync(
 ) -> Result {
     let who = auth(&a, &h, &s, "admin").await?;
     a.limit("sync", 2)?;
-    let list: Vec<_> = accounts()
+    let mut list: Vec<_> = accounts()
         .map_err(|_| Error::Bad("Check connector configuration"))?
         .into_iter()
         .filter(|c| c.site == s)
         .collect();
+    if !a.demo {
+        list.extend(connected(&a, Some(&s)).await?);
+    }
     if list.is_empty() || a.demo {
         return Err(Error::Bad("No Google accounts configured for this site"));
     }

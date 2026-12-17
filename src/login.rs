@@ -10,10 +10,10 @@ use std::time::Duration as Timeout;
 #[derive(Clone)]
 pub struct Login {
     origin: String,
-    client_id: String,
-    secret: String,
-    http: reqwest::Client,
-    token_url: String,
+    pub(crate) client_id: String,
+    pub(crate) secret: String,
+    pub(crate) http: reqwest::Client,
+    pub(crate) token_url: String,
     keys_url: String,
 }
 
@@ -24,7 +24,7 @@ pub struct Member {
     pub role: String,
 }
 
-fn random() -> String {
+pub(crate) fn random() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
@@ -125,7 +125,7 @@ impl Login {
         }
         Ok(Some(login))
     }
-    fn redirect(&self) -> String {
+    pub(crate) fn redirect(&self) -> String {
         format!("{}/auth/google/callback", self.origin)
     }
     fn prefix(&self) -> &str {
@@ -135,12 +135,12 @@ impl Login {
             ""
         }
     }
-    fn cookie(&self, key: &str, value: &str, ttl: i32) -> axum::http::HeaderValue {
+    pub(crate) fn cookie(&self, key: &str, value: &str, ttl: i32) -> axum::http::HeaderValue {
         // Only the short-lived browser binding must accompany Google's
         // cross-site POST. Keep the authenticated session SameSite=Lax.
         let attributes = match (self.prefix(), key) {
             ("", _) => "SameSite=Lax",
-            (_, "login") => "SameSite=None; Secure",
+            (_, "login" | "search") => "SameSite=None; Secure",
             _ => "SameSite=Lax; Secure",
         };
         format!(
@@ -150,7 +150,7 @@ impl Login {
         .parse()
         .unwrap()
     }
-    fn get<'a>(&self, h: &'a HeaderMap, key: &str) -> Option<&'a str> {
+    pub(crate) fn get<'a>(&self, h: &'a HeaderMap, key: &str) -> Option<&'a str> {
         let name = format!("{}wv_{key}", self.prefix());
         h.get_all(header::COOKIE)
             .iter()
@@ -308,6 +308,9 @@ pub async fn callback(
     h: HeaderMap,
     axum::Form(query): axum::Form<Callback>,
 ) -> Response {
+    if let Some(state) = query.state.as_deref().filter(|s| s.starts_with("search-")) {
+        return search::callback(&a, &h, state, query.code).await;
+    }
     let mut res = Redirect::to("/").into_response();
     if let Some(login) = &a.login {
         res.headers_mut()
@@ -367,7 +370,7 @@ pub async fn logout(State(a): State<App>, h: HeaderMap) -> Result<Response> {
     Ok(res)
 }
 
-async fn admin(a: &App, h: &HeaderMap) -> Result<Member> {
+pub(crate) async fn admin(a: &App, h: &HeaderMap) -> Result<Member> {
     member(a, h)
         .await?
         .filter(|u| u.role == "admin")

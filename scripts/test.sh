@@ -4,6 +4,7 @@ name=wv_test_$$
 export PGHOST="${PGHOST:-$PWD/.pgsocket}" PGPORT="${PGPORT:-5478}" PGUSER="${PGUSER:-wv}"
 export DATABASE_URL="postgres://$PGUSER@localhost:$PGPORT/$name?host=$PGHOST"
 export WV_BIND=127.0.0.1:7342 WV_TEST=http://127.0.0.1:7342 WV_DEMO=1
+export WV_SEARCH_KEY="$(openssl rand -hex 32)"
 export WV_FIRST_ADMIN_EMAIL=admin@example.test WV_LOGIN_CLIENT_ID=integration-test WV_LOGIN_CLIENT_SECRET=fixture-only
 export WV_PUBLIC_URL="$WV_TEST" WV_ADMIN_KEY="$(openssl rand -hex 32)"
 createdb "$name"

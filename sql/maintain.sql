@@ -32,4 +32,5 @@ with first_page as (
 delete from core.dashboard_sessions where expires<=now();
 delete from core.login_attempts where expires<=now();
 delete from core.audit where at<now()-interval '90 days';
+delete from core.search_attempts where expires<=now();
 commit;

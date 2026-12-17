@@ -89,6 +89,7 @@ Existing site integrations can send JSON with `Authorization: Bearer <key>`. The
 | POST | `/{site}/standalone` | Owner or reviewer, inclusive start and end dates and offset. Lists 30 replay-only sessions per page |
 | GET, DELETE | `/{site}/replay/{view}` | Read contiguous recording frames with the correct manifest or delete this segment |
 | POST | `/{site}/marketing` | Provider date range and optional outcome label for cost per conversion |
+| GET, POST, PUT, DELETE | `/{site}/search-console` | Dashboard admins only. Read status, start consent, select a returned property with `account`, `days`, `generative` and `queries`, or disconnect. |
 | POST | `/{site}/sync` | Start a configured server-side import for inclusive dates |
 
 The following site configuration starts with replay disabled.

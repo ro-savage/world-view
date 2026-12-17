@@ -26,6 +26,7 @@ mod google;
 mod login;
 mod replay;
 mod report;
+mod search;
 use admin::*;
 mod geo;
 use geo::Geo;
@@ -256,6 +257,13 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/api/v1/{site}/replay/{view}",
             get(replay::read).delete(replay::remove),
+        )
+        .route(
+            "/api/v1/{site}/search-console",
+            get(search::status)
+                .post(search::start)
+                .put(search::save)
+                .delete(search::disconnect),
         )
         .route("/api/v1/{site}/marketing", post(google::report))
         .route("/api/v1/{site}/sync", post(google::sync));

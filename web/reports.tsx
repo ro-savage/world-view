@@ -513,18 +513,21 @@ export function Marketing({ ctx: c, ads }: { ctx: Ctx; ads: boolean }) {
       <Panel
         title={ads ? 'Google Ads' : 'Search Console'}
         tools={
-          <button
-            onClick={async () => {
-              try {
-                await c.api('sync', c.range)
-                c.alert('Import started')
-              } catch (e: any) {
-                c.alert(e.message)
-              }
-            }}
-          >
-            Sync dates
-          </button>
+          <div className="tools">
+            {!ads && c.admin && <button onClick={() => c.go('Settings')}>Connection settings</button>}
+            <button
+              onClick={async () => {
+                try {
+                  await c.api('sync', c.range)
+                  c.alert('Import started')
+                } catch (e: any) {
+                  c.alert(e.message)
+                }
+              }}
+            >
+              Sync dates
+            </button>
+          </div>
         }
         caption="Account dates · site filters do not apply to external data. Missing or withheld terms are excluded."
       >

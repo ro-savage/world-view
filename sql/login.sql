@@ -21,3 +21,15 @@ create table if not exists core.login_attempts(
  expires timestamptz not null
 );
 create index if not exists login_expiry on core.login_attempts(expires);
+
+-- One short-lived consent attempt per dashboard session, separate from sign-in.
+create table if not exists core.search_attempts(
+ session_hash text primary key references core.dashboard_sessions(digest) on delete cascade,
+ site text not null references core.sites, state_hash text unique, verifier_hash text not null,
+ expires timestamptz not null, properties text[], sealed bytea
+);
+create table if not exists marketing.search_connections(
+ site text primary key references core.sites, id uuid not null unique,
+ account text not null, sealed bytea not null, generative boolean not null,
+ queries boolean not null
+);

@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { match, type Policy } from './types'
-import { Panel, Table, Pick, Tabs, type Ctx, type Row, stamp } from './ui'
+import { Panel, Table, Pick, useData, Tabs, type Ctx, type Row, stamp } from './ui'
 import { Plus, Trash2 } from 'lucide-react'
 export function Settings({ ctx: c }: { ctx: Ctx }) {
   const [p, set] = useState<Policy>(c.settings.policy),
@@ -26,6 +26,7 @@ export function Settings({ ctx: c }: { ctx: Ctx }) {
   }
   return (
     <>
+      {c.admin && <SearchConsole ctx={c} />}
       <Installation ctx={c} policy={p} edit={edit} submit={submit} />
       <Panel
         title="Collection & replay"
@@ -405,6 +406,165 @@ function Installation({
             Open synthetic test site ↗
           </a>
         )}
+      </div>
+    </Panel>
+  )
+}
+
+function SearchConsole({ ctx: c }: { ctx: Ctx }) {
+  const [result, setResult] = useState(() => new URLSearchParams(location.search).get('search'))
+  const [pending, setPending] = useState(false)
+  const [revision, update] = useState(0)
+  const [message, setMessage] = useState('')
+  const { data, error } = useData<Row>(() => c.api('search-console'), [revision], 15000)
+  useEffect(() => {
+    if (result) history.replaceState(null, '', location.pathname)
+  }, [result])
+  async function action(method: string, body?: Row) {
+    setPending(true)
+    setResult(null)
+    setMessage('')
+    try {
+      const response = await c.api('search-console', body, method)
+      if (method === 'POST') return location.assign(response.url)
+      update((x) => x + 1)
+      c.alert(method === 'PUT' ? 'Search Console connected. Import started.' : 'Search Console disconnected.')
+    } catch (e: any) {
+      setMessage(e.message)
+    } finally {
+      setPending(false)
+    }
+  }
+  const properties: string[] = data?.properties || []
+  return (
+    <Panel title="Google Search Console" caption="Read-only access. Search Console dates use Pacific time.">
+      <div className="pad">
+        {error && <p className="error">{error}</p>}
+        {message && (
+          <p role="alert" className="error">
+            {message}
+          </p>
+        )}
+        {result === 'failed' && (
+          <p role="alert">Google authorisation failed or expired. Check API access and try again.</p>
+        )}
+        {result === 'missing' && (
+          <p role="alert">
+            No matching property for {c.site.host}. Choose a Google account with access to the domain or its
+            root URL.
+          </p>
+        )}
+        {result === 'cancelled' && <p>Authorisation cancelled. Your connection is unchanged.</p>}
+        {data &&
+          (data.file ? (
+            <p>Managed by server configuration.</p>
+          ) : (
+            <>
+              {data.account && (
+                <>
+                  <p>
+                    Connected to <strong>{data.account}</strong> · Generative results{' '}
+                    {data.generative ? 'on' : 'off'} · Search queries {data.queries ? 'on' : 'off'}
+                  </p>
+                  <p>
+                    {data.refreshed
+                      ? 'Last successful import ' + stamp(data.refreshed, c.site.zone)
+                      : 'Waiting for the first successful import.'}
+                  </p>
+                  {data.failed > 0 && (
+                    <p role="alert">
+                      {data.failed} failed days. Retry the dates in SEO &amp; GEO or reconnect if Google
+                      access expired.
+                    </p>
+                  )}
+                  <div className="tools">
+                    <button onClick={() => c.go('SEO & GEO')}>View SEO &amp; GEO</button>
+                    <button
+                      disabled={pending}
+                      onClick={() => {
+                        if (
+                          confirm(
+                            'Stop future imports and remove the saved token? Past reports will remain. You can revoke access separately in your Google account.',
+                          )
+                        )
+                          void action('DELETE')
+                      }}
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+                </>
+              )}
+              {!data.configured ? (
+                <p>Configure WV_SEARCH_KEY on the server to enable Search Console imports.</p>
+              ) : properties.length ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    const form = new FormData(e.currentTarget)
+                    void action('PUT', {
+                      account: form.get('account'),
+                      generative: form.has('generative'),
+                      queries: form.has('queries'),
+                      days: Number(form.get('days')),
+                    })
+                  }}
+                >
+                  <div className="fields">
+                    <label>
+                      Search Console property
+                      <select name="account">
+                        {properties.map((p) => (
+                          <option key={p}>{p}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Initial import
+                      <select name="days" defaultValue="28">
+                        {[7, 28, 90].map((n) => (
+                          <option key={n} value={n}>
+                            Last {n} days
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="tools">
+                    <label className="toggle">
+                      <input type="checkbox" name="generative" defaultChecked /> Include generative AI results
+                    </label>
+                    <label className="toggle">
+                      <input type="checkbox" name="queries" /> Include search queries
+                    </label>
+                  </div>
+                  <p>
+                    Query text can include personal information. Enabling it stores all terms Google returns
+                    and makes them visible to report viewers.
+                  </p>
+                  <button disabled={pending} className="primary">
+                    Start import
+                  </button>
+                </form>
+              ) : (
+                <>
+                  {!data.account && (
+                    <p>
+                      Import search clicks, impressions, landing pages and generative AI results for{' '}
+                      {c.site.host}. World View refreshes the last seven days daily.
+                    </p>
+                  )}
+                  <button
+                    disabled={pending}
+                    className={data.account ? '' : 'primary'}
+                    onClick={() => void action('POST', {})}
+                  >
+                    {data.account ? 'Reconnect Google Search Console' : 'Connect Google Search Console'}
+                  </button>
+                </>
+              )}
+            </>
+          ))}
       </div>
     </Panel>
   )

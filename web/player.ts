@@ -3,7 +3,8 @@ import { tags } from './types'
 let player: Replayer | undefined
 let channel: MessagePort
 let duration = 0,
-  playing = false
+  playing = false,
+  command = 0
 const root = document.getElementById('screen')!
 function open(data: any) {
   const { frames, manifest: m } = data,
@@ -26,11 +27,11 @@ function open(data: any) {
       },
     }
   }
-  const offset = frames[0].ms
   let width = 0,
     height = 0
   for (const { ms, change: c } of frames) {
-    const timestamp = 1000 + ms - offset
+    // The session index uses elapsed time from the start of capture.
+    const timestamp = 1000 + (c.kind === 'Snapshot' ? 0 : ms)
     const emit = (type: number, data: any) => events.push({ type, data, timestamp })
     const inc = (source: number, data: any) => emit(3, { source, ...data })
     const { id, x, y } = c
@@ -101,15 +102,16 @@ function open(data: any) {
     resize()
   })
   player.on('finish' as any, () => {
+    if (!playing) return
     playing = false
-    channel.postMessage({ time: duration, playing, finished: true })
+    channel.postMessage({ time: duration, playing, finished: true, command })
   })
   resize()
   window.onresize = resize
   player.pause(0)
   channel.postMessage({ ready: true, duration })
   setInterval(() => {
-    if (playing) channel.postMessage({ time: player!.getCurrentTime(), playing })
+    if (playing) channel.postMessage({ time: player!.getCurrentTime(), playing, command })
   }, 100)
 }
 addEventListener('message', (e) => {
@@ -124,10 +126,11 @@ addEventListener('message', (e) => {
     if (d.speed) player.setConfig({ speed: d.speed })
     if (d.skip !== undefined) player.setConfig({ skipInactive: d.skip })
     if (d.play !== undefined) {
+      command = d.command
       playing = d.play
       if (playing) player.play(d.time >= duration ? 0 : d.time)
       else player.pause(Math.max(1, d.time))
-      channel.postMessage({ time: d.time, playing })
+      channel.postMessage({ time: d.time, playing, command })
     }
   }
   channel.postMessage({ connected: true })

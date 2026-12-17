@@ -113,6 +113,8 @@ For same-origin delivery omit `collector` and `website_origin` or set them to em
 
 Replay packet format 2 adds bounded inert public copy on text nodes, select and option tags, and selection changes expressed as option node IDs and boolean flags. It does not carry raw option values. The server continues to accept and play version 1. See [public text and selections](operations.md#public-text-and-selections).
 
+Reading a recording includes a session timeline in `segments`, ordered by page start time and ID. Each available entry has a playable `duration` in milliseconds (minimum 1000) and a `complete` flag. The duration excludes packets after a gap. Use `?clip=true` when requesting another page to omit the repeated timeline. Each page request checks reviewer access and records an audit entry, including preloads.
+
 A standalone recording packet includes the normal validated frames plus a segment containing the approved route, optional public page, view timestamp, tab and parent references, and sample score. Its token is a random short-lived replay session credential. Recording reads and deletion use the same endpoint for both modes. Standalone sessions have no corresponding traffic records. The seven-day expiry applies to both modes.
 
 The optional `numeric_pages` array lists reviewed patterns such as `["/events/:id"]` which must also be configured in `routes`. The single ID component must be a positive decimal integer of at most ten digits without leading zeroes. Page filters use the public path. Route filters retain the grouped template. A null route rate inherits the site default, and zero excludes replay. Set `replay` to pause or enable recording without changing analytics.
@@ -132,7 +134,7 @@ Use inactive policies to retire sites while preserving historical access. New po
 }
 ```
 
-Dates are inclusive local calendar days. An empty report request defaults to seven days ending today. The dashboard initially selects seven days including today. Period 1 is the selection and 0 is the preceding equal-length period. A current-day comparison stops at the equivalent local time. A date with no receipts cannot establish that the collector was working. A missing timing is unknown.
+Dates are inclusive local calendar days. An empty report request defaults to seven days ending today. The dashboard initially selects seven days including today. Period 1 is the selection and 0 is the comparison. Set `compare` to `previous` (default), `year`, `none` or `custom` with inclusive `compareStart` and `compareEnd`. The two intervals can overlap. The dashboard stores explicit selections in the URL fragment. Avoid sharing sensitive filter values. Archived comparisons are limited to available unfiltered daily page views. A current-day comparison stops at the equivalent local time. A date with no receipts cannot establish that the collector was working. A missing timing is unknown.
 
 Filters select sessions with a matching view in the period, then include all their measured pages in that period. Combine exact matches on channel, source, campaign, domain, content, group, medium, term, landing, page, route, exit, original channel, browser, device, OS, language, viewport, geography, release, goal or action. Use `without` to exclude a channel, `slow` for a timing name and `recorded` for sessions having a snapshot. The report returns up to 100 values per dimension, 200 interaction groups and 150 common path groups. Headline counts are computed before those limits.
 
@@ -141,6 +143,13 @@ Filters select sessions with a matching view in the period, then include all the
 - LCP, INP, FCP, TTFB, Load and Route are milliseconds. CLS is unitless. The database uses continuous percentiles. Small samples below 50 are flagged by the dashboard.
 - Goal counts use the selected event, session or browser unit. Session conversion divides distinct converting sessions by eligible sessions. A funnel counts each session once per ordered step, using the first qualifying start and allowing intervening events. Replay is never a denominator.
 - Session source uses the entry view. First observed uses the retained browser's original source. Last non-direct selects one prior touch in the preceding 30 days. Attribution tables count matching occurrences. Confirmed outcome totals use confirmation dates and include unlinked events. Spend comparisons use touch dates, compatible currency and unique campaign matches.
+
+### Report drill-downs
+
+- POST `/{site}/goal-breakdown` with a range, `goal` name and `dimension` of page, landing, source, campaign, channel, device or country. Each row counts recognised sessions in the segment, sessions that converted and raw occurrences. A goal filter is removed before computing rates. Page credit uses the actual hit view. All effective versions of a name are combined.
+- POST `/{site}/sessions` with ordered `steps`, `minutes` and exact `depth` to inspect funnel drop-offs. Set `filters.recorded` to `yes` to require a retained recording somewhere in the selected session.
+- POST `/{site}/heatmap` with a range, exact `page` and `device` (Desktop, Tablet or Mobile). Reviewer access is required. Clicks use a 20 by 16 viewport grid from up to 100 recent retained recordings, capped at 1,500 packets, 8 MB compressed and 32 MB expanded. Page top uses clicks before scrolling or resizing. Repeats count clusters of three clicks within one second and 32 pixels per axis. Scroll depth uses recognised views across the selection. No additional tracking is installed.
+- The overview ranks up to six changes in page views, channel sessions and goal sessions by absolute difference, with at least five observations in one period and a change of three or more.
 
 ### Goals and trusted outcomes
 

@@ -12,6 +12,18 @@
  count(distinct visit) filter(where repeat_visit) repeat_visit,count(distinct visit) filter(where not repeat_visit) fresh,
  count(distinct visit) filter(where p.id in(select view_id from hits)) converting
  from filtered p group by 1,2
+), movement as (
+ select current_period, 'page' dimension,page label,count(*) amount from filtered group by 1,3
+ union all select current_period,'channel',entry->>'channel',count(distinct visit) from filtered where visit is not null group by 1,3
+ union all select current_period,'goal',name,count(distinct visit) from hits where visit is not null group by 1,3
+), changes as (
+ select dimension,label,coalesce(sum(amount) filter(where current_period=1),0) as value,
+ coalesce(sum(amount) filter(where current_period=0),0) as previous
+ from movement where label is not null group by 1,2
+), movers as (
+ select *,value-previous delta from changes where abs(value-previous)>=3 and greatest(value,previous)>=5
+ and exists(select from summary where period=0) and exists(select from summary where period=1)
+ order by abs(value-previous) desc,dimension,label limit 6
 ), dims as (
  select p.*, d.key dimension,coalesce(nullif(d.value,''),'Unknown') label from pages p
  cross join lateral jsonb_each_text((entry-'rule'-'paid'-'conflict')||tech||jsonb_build_object('country',coalesce(tech->>'country','Unknown'),'page',page,'route',route,'landing',landing,'exit',exit_page,'original',original->>'channel')) d
@@ -58,9 +70,9 @@
 ), attribution as(
  select model,channel,campaign,name,currency,count(*) events,sum(amount) revenue from credited group by 1,2,3,4,5
 ), steps as(
- select ord::int step,name from jsonb_array_elements_text($5::jsonb) with ordinality f(name,ord)
+ select ord::int step,name from jsonb_array_elements_text($7::jsonb) with ordinality f(name,ord)
 ), funnel as(
- select visit,reporting.depth(array_agg(name order by at),array_agg(at order by at),array(select name from steps order by step),$6) depth
+ select visit,reporting.depth(array_agg(name order by at),array_agg(at order by at),array(select name from steps order by step),$8) depth
  from hits where visit is not null and current_period=1 and name in(select name from steps) group by visit
 ), stages as(
  select s.step,s.name,count(f.visit) sessions from steps s left join funnel f on f.depth>=s.step group by 1,2 order by 1
@@ -82,5 +94,8 @@ select jsonb_build_object(
  'archive',(select jsonb_agg(t order by day) from reporting.daily t where site=$1 and day between $2 and $3),
  'exclusions',(select jsonb_object_agg(reason,n) from (select reason,sum(n) n from traffic.exclusions where site=$1 and day between $2 and $3 group by reason)t),
  'outcomes',(select jsonb_agg(t) from (select label,currency,count(*) total,sum(amount) amount,count(*)filter(where view_id is null) unlinked from goals.outcomes where site=$1 and at>=lo and at<hi group by 1,2)t),
- 'zone',zone,'start',d1,'end',d2-1,'now',now(),'prior',(d1-(d2-d1)),'conflicts',(select count(*) from pages where source->>'conflict'='true')
+ 'zone',zone,'start',d1,'end',d2-1,'now',now(),'prior',prior,'priorEnd',prior_end,
+ 'changes',coalesce((select jsonb_agg(m) from movers m),'[]'),
+ 'priorArchive',(select jsonb_agg(jsonb_build_object('day',day,'views',totals->'views')) from reporting.daily
+ where site=$1 and filters='{}'::jsonb and day between prior and prior_end),'conflicts',(select count(*) from pages where source->>'conflict'='true')
 ) from dates

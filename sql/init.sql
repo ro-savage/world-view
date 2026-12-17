@@ -10,6 +10,8 @@ create table if not exists core.environment(singleton boolean primary key check(
 create table if not exists core.sites(
  site text primary key, zone text not null, config jsonb not null, version int not null default 1,
  created timestamptz not null default now());
+create table if not exists reporting.titles(
+ site text primary key references core.sites,host text not null,labels jsonb not null,updated timestamptz not null default now());
 create table if not exists core.policies(
  site text references core.sites, version int, config jsonb not null, changed timestamptz default now(),
  primary key(site,version));

@@ -253,7 +253,14 @@ pub async fn upload(
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ReadOptions {
+    clip: bool,
+}
+
 pub async fn read(
+    Query(options): Query<ReadOptions>,
     State(a): State<App>,
     Path((s, id)): Path<(String, Uuid)>,
     h: HeaderMap,
@@ -293,15 +300,17 @@ pub async fn read(
     if frames.is_empty() {
         return Err(Error::Missing);
     }
-    let segments:Value=sqlx::query_scalar(
-     "select jsonb_agg(jsonb_build_object('page',p.page,'id',p.id,'at',p.at,'tab',p.tab,'parent',p.parent,'available',
-       exists(select from replay.payloads c where c.site=p.site and c.view_id=p.id and c.standalone=p.standalone and seq=0)
-       and p.at>now()-interval '7 days') order by p.at)
-      from replay.segments p where p.site=$1 and p.standalone=$2 and p.grouping_key=$3")
-      .bind(&s).bind(standalone).bind(group).fetch_one(&a.reads).await?;
-    Ok(Json(
-        json!({"manifest":manifest,"frames":frames,"complete":complete,"recorder":"rrweb 2.4.0","segments":segments}),
-    ))
+    let mut result =
+        json!({"manifest":manifest,"frames":frames,"complete":complete,"recorder":"rrweb 2.4.0"});
+    if !options.clip {
+        result["segments"] = sqlx::query_scalar(include_str!("../sql/replay-timeline.sql"))
+            .bind(&s)
+            .bind(standalone)
+            .bind(group)
+            .fetch_one(&a.reads)
+            .await?;
+    }
+    Ok(Json(result))
 }
 pub async fn remove(
     State(a): State<App>,
@@ -341,5 +350,168 @@ pub async fn list(
             .bind(range.offset)
             .fetch_one(&a.reads)
             .await?,
+    ))
+}
+
+// Only coarse viewport bins cross the API. Never include DOM text or input values.
+#[derive(Default, Clone, Copy, Serialize)]
+struct Bin {
+    count: u32,
+    repeats: u32,
+    top: u32,
+}
+#[derive(Default)]
+struct Viewport {
+    width: i32,
+    height: i32,
+    scrolled: bool,
+    previous: Option<(u32, i32, i32, u32)>,
+}
+impl Viewport {
+    fn apply(&mut self, f: Frame, bins: &mut [Bin]) {
+        match f.change {
+            Change::Snapshot {
+                width,
+                height,
+                x,
+                y,
+                ..
+            } => {
+                self.width = width.into();
+                self.height = height.into();
+                self.scrolled = x != 0 || y != 0;
+            }
+            Change::Resize { width, height } => {
+                self.width = width.into();
+                self.height = height.into();
+                self.scrolled = true;
+                self.previous = None;
+            }
+            Change::Scroll { .. } => {
+                self.scrolled = true;
+                self.previous = None;
+            }
+            Change::Click { x, y, .. }
+                if (0..self.width).contains(&x) && (0..self.height).contains(&y) =>
+            {
+                let cell = &mut bins[((y * 16 / self.height) * 20 + x * 20 / self.width) as usize];
+                cell.count += 1;
+                if !self.scrolled {
+                    cell.top += 1
+                }
+                let (start, px, py, streak) = match self.previous {
+                    Some((start, px, py, n))
+                        if f.ms.abs_diff(start) <= 1000
+                            && (px - x).abs() <= 32
+                            && (py - y).abs() <= 32 =>
+                    {
+                        (start, px, py, n + 1)
+                    }
+                    _ => (f.ms, x, y, 1),
+                };
+                if streak == 3 {
+                    cell.repeats += 1
+                }
+                self.previous = Some((start, px, py, streak));
+            }
+            _ => {}
+        }
+    }
+}
+pub async fn heatmap(
+    State(a): State<App>,
+    Path(s): Path<String>,
+    h: HeaderMap,
+    Json(r): Json<report::Range>,
+) -> Result {
+    let who = auth(&a, &h, &s, "reviewer").await?;
+    let (lo, hi) = r.dates(&a, &s).await?;
+    let device = r.device.ok_or(Error::Bad("Choose device"))?;
+    let page = r.page.ok_or(Error::Bad("Choose page"))?;
+    check(
+        matches!(device.as_str(), "Mobile" | "Desktop" | "Tablet")
+            && page.starts_with('/')
+            && page.len() < 300,
+    )?;
+    let slot = a
+        .slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Error::Busy)?;
+    audit(&a, &s, &who, "heatmap", &device).await?;
+    let rows = sqlx::query(concat!(
+        include_str!("../sql/base.sql"),
+        include_str!("../sql/heatmap.sql")
+    ))
+    .bind(&s)
+    .bind(lo)
+    .bind(hi)
+    .bind(json!(r.filters))
+    .bind(None::<NaiveDate>)
+    .bind(None::<NaiveDate>)
+    .bind(&page)
+    .bind(device)
+    .fetch_all(&a.reads)
+    .await?;
+    // Decode on the bounded blocking pool, keeping the ingestion workers free.
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        aggregate_heatmap(rows)
+    })
+    .await
+    .map_err(|_| Error::Busy)?
+}
+fn aggregate_heatmap(rows: Vec<sqlx::postgres::PgRow>) -> Result {
+    let mut bins = [Bin::default(); 320];
+    let mut scroll = Value::Null;
+    let mut screen = Viewport::default();
+    let mut sample = None;
+    let mut current = None;
+    let mut next = 0;
+    let mut views = 0;
+    let mut bytes = 0;
+    for row in rows {
+        let Some(id) = row.get::<Option<Uuid>, _>(0) else {
+            scroll = row.get(4);
+            continue;
+        };
+        let seq: i32 = row.get(1);
+        if current != Some(id) {
+            current = Some(id);
+            next = 0;
+            screen = Viewport::default();
+        }
+        if seq != next {
+            continue;
+        }
+        let mut plain = Vec::new();
+        GzDecoder::new(row.get::<&[u8], _>(2))
+            .take(512001)
+            .read_to_end(&mut plain)
+            .map_err(|_| Error::Missing)?;
+        bytes += plain.len();
+        if bytes > 32_000_000 {
+            break;
+        }
+        let frames: Vec<Frame> = serde_json::from_slice(&plain).map_err(|_| Error::Missing)?;
+        if seq == 0 {
+            views += 1
+        }
+        for f in frames {
+            screen.apply(f, &mut bins);
+            if sample.is_none() && screen.width > 0 && !screen.scrolled {
+                sample = Some(json!({"id":id,"width":screen.width,"height":screen.height}));
+            }
+        }
+        next = if row.get::<bool, _>(3) { -1 } else { seq + 1 };
+    }
+    let cells: Vec<_> = bins
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.count > 0)
+        .map(|(i, v)| json!({"x":i%20,"y":i/20,"count":v.count,"repeats":v.repeats,"top":v.top}))
+        .collect();
+    Ok(Json(
+        json!({"cells":cells,"sample":sample,"scroll":scroll,"recordings":views,"clicks":bins.iter().map(|b|b.count).sum::<u32>(),"repeats":bins.iter().map(|b|b.repeats).sum::<u32>()}),
     ))
 }

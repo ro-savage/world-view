@@ -100,6 +100,16 @@ test('real Turbo filter, rrweb redaction, seeking, permissions and deletion', as
   assert.equal(data.segments[1].parent, id)
   assert.equal(data.segments[1].tab, data.segments[0].tab)
   assert.equal(data.segments[1].available, true)
+  const chapters = data.segments.filter((s) => s.available)
+  assert.equal(chapters.length, 4)
+  const duration = chapters.reduce((total, s) => total + s.duration, 0)
+  assert.ok(duration >= 4000)
+  const clip = await fetch(origin + '/api/v1/events/replay/' + chapters[1].id + '?clip=true', {
+    headers: { authorization: 'Bearer ' + process.env.WV_ADMIN_KEY },
+  })
+  const body = await clip.json()
+  assert.equal(body.manifest.page, '/lab/detail/')
+  assert.equal(body.segments, undefined)
   assert.ok(!JSON.stringify(data).includes(secret))
   const host = await browser.newPage()
   host.on('pageerror', (e) => errors.push(e.message))
@@ -138,10 +148,56 @@ test('real Turbo filter, rrweb redaction, seeking, permissions and deletion', as
   assert.equal(await cards.count(), 8)
   if (process.env.WV_UI === '1') {
     await signIn(host)
-    await host.getByRole('button', { name: 'Replays', exact: true }).click()
+    await host.getByRole('link', { name: 'Replays', exact: true }).click()
     await host.locator('tbody').getByText('Play').first().click({ timeout: 15000 })
+    const slider = host.getByRole('slider', { name: 'Seek', exact: true })
+    await slider.waitFor()
+    assert.equal(Number(await slider.getAttribute('max')), duration)
+    const chapter = host.getByLabel('Replay page', { exact: true })
+    await host.getByLabel('Playback speed').selectOption('2')
     await host.locator('.modal .primary:enabled').click()
-    await host.locator('.modal h2').filter({ hasText: '/lab/detail/' }).waitFor({ timeout: 6000 })
+    await host.locator('.modal h2').filter({ hasText: 'Dev meetup' }).waitFor({ timeout: 6000 })
+    assert.ok(Number(await slider.inputValue()) >= chapters[0].duration)
+    await host.waitForFunction(
+      () => document.querySelector('[aria-label="Replay page"]')?.selectedIndex === 3,
+      null,
+      { timeout: 7500 },
+    )
+    assert.equal(await host.getByLabel('Playback speed').inputValue(), '2')
+    await host.waitForFunction(
+      () => document.querySelector('.slider')?.value === document.querySelector('.slider')?.max,
+    )
+    await host.locator('.modal .primary:enabled').click()
+    await host.waitForFunction(
+      () => document.querySelector('[aria-label="Replay page"]')?.selectedIndex === 0,
+    )
+    await host.locator('.modal .primary').click()
+    await slider.focus()
+    await slider.press('End')
+    assert.equal(await chapter.evaluate((el) => el.selectedIndex), 3)
+    await slider.press('Home')
+    assert.equal(await chapter.evaluate((el) => el.selectedIndex), 0)
+    await host.locator('.modal .primary:enabled').waitFor()
+    assert.equal(await slider.inputValue(), '0')
+    await host.getByLabel('Close', { exact: true }).click()
+
+    // A partial first page and missing second capture must not end the session.
+    const interrupted = structuredClone({ ...data, segments: chapters })
+    interrupted.complete = false
+    interrupted.segments[0].complete = false
+    interrupted.segments[1].available = false
+    interrupted.segments[2].parent = null
+    interrupted.segments[2].tab = 'another-tab'
+    await host.route('**/replay/' + id, (route) => route.fulfill({ json: interrupted }), { times: 1 })
+    await host.locator('tbody').getByText('Play').first().click()
+    await host.locator('.replay-meta').waitFor({ timeout: 4000 })
+    assert.match(await host.locator('.replay-meta').innerText(), /1 unrecorded page skipped/)
+    assert.equal(Number(await slider.getAttribute('max')), duration - chapters[1].duration)
+    await host.getByLabel('Playback speed').selectOption('2')
+    await host.locator('.modal .primary:enabled').click()
+    await host.getByText(/Page 2 of 3.*Tab 2/).waitFor({ timeout: 6000 })
+    await host.getByText(/Page 3 of 3/).waitFor({ timeout: 6000 })
+    assert.equal(await host.locator('.replay-screen iframe').count(), 1)
     await host.getByLabel('Close', { exact: true }).click()
     assert.deepEqual(errors, [])
   }

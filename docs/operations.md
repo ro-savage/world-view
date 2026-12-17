@@ -126,7 +126,17 @@ Native dropdowns replay their labels and selected state. Use the optional fixed 
 
 The player reconstructs a restricted rrweb stream, including snapshots, DOM changes, classes, approved text, scroll, pointer movement, clicks and resizes. Unapproved text is replaced. Editable elements, arbitrary attributes, inline styles, images, media, source URLs and network activity are excluded. CSS comes from the versioned manifest. Unreviewed layouts can look sparse. Never put secrets in this manifest. It is public to visitors.
 
-Recording is capped at 30 minutes, 360 chunks and approximately 4 MB compressed per view. A chunk is limited to 512,000 bytes expanded and under 110,000 stored. Gaps stop playback at the last contiguous chunk. The player automatically continues to the next captured page when there is an explicit same-tab link and the current segment is complete. It stops on gaps or unrelated tabs. Reviewers can also select segments manually. Use the metadata to track dropped or partial uploads. Sampling and compression can change with device and content. Measure real bytes per minute in **Replays** before raising a rate.
+Recording is capped at 30 minutes, 360 chunks and approximately 4 MB compressed per view. A chunk is limited to 512,000 bytes expanded and under 110,000 stored. A single seek bar joins available pages in order of their start times. Simultaneous tabs play sequentially. Unrecorded pages are skipped. A missing packet ends that page at its last contiguous frame. The player prepares the next page in its own isolated frame with its original manifest. The page selector jumps between chapters. Delete page affects only the active chapter. Use the metadata to track dropped or partial uploads. Sampling and compression can change with device and content. Measure real bytes per minute in **Replays** before raising a rate.
+
+## Public page titles
+
+Optional `WV_TITLE_FEEDS` is standard Base64 of a UTF-8 JSON object keyed by site ID. Supply trusted, public labels only. For example:
+
+```json
+{"sample":{"host":"example.org","titles":{"/":"Home"},"feeds":[{"path":"/api/articles","items":"articles","prefix":"/articles/"}]}}
+```
+
+World View fetches same-host HTTPS feeds hourly with no credentials or redirects. Each list holds positive numeric IDs and public titles in `id` and `title`. It requests `page` and `per_page=100` with optional `meta.total_pages`. It only retains mapped paths allowed by site policy. The last good catalogue expires from display after 24 hours. Reports resolve the current title against the stored path, including historical visits. No browser document titles are collected.
 
 ## Search Console from Settings
 

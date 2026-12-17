@@ -19,11 +19,43 @@ import {
   totals,
   breakdown,
   PageLabel,
+  locationLabel,
   Change,
 } from './ui'
 import { Audience } from './overview'
 import { ArrowRight, Plus } from 'lucide-react'
+import { Heatmap } from './heatmap'
+const canWatch = (c: Ctx) => ['owner', 'reviewer'].includes(c.site.role)
+function PlayLatest({ ctx: c, filters }: { ctx: Ctx; filters: Row }) {
+  const [busy, setBusy] = useState(false)
+  if (!canWatch(c)) return null
+  return (
+    <button
+      className="bare"
+      disabled={busy}
+      onClick={async (e) => {
+        e.stopPropagation()
+        setBusy(true)
+        try {
+          const matches: Row[] = await c.api('sessions', {
+            ...c.range,
+            filters: { ...c.filters, ...filters, recorded: 'yes' },
+          })
+          if (matches[0]?.recording) c.play(matches[0].recording)
+          else c.alert('No matching recordings. Replays expire after seven days.')
+        } catch (e: any) {
+          c.alert(e.message)
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      {busy ? 'Finding replay…' : 'Play latest'}
+    </button>
+  )
+}
 export function Content({ ctx: c }: { ctx: Ctx }) {
+  const [heat, openHeat] = useState('')
   const [group, setGroup] = useState('Pages')
   const dimension = group === 'Pages' ? 'page' : 'route'
   const pages = breakdown(c, dimension),
@@ -33,6 +65,7 @@ export function Content({ ctx: c }: { ctx: Ctx }) {
   const filtered = events.filter((e) => k === 'All actions' || e.kind === k)
   return (
     <>
+      {heat && <Heatmap ctx={c} page={heat} close={() => openHeat('')} />}
       <Panel
         title="Page engagement"
         tools={<Tabs value={group} set={setGroup} options={['Pages', 'Routes']} />}
@@ -46,6 +79,7 @@ export function Content({ ctx: c }: { ctx: Ctx }) {
             'Exits',
             'Exit rate',
             'Active / view',
+            ...(canWatch(c) ? [''] : []),
           ]}
           rows={pages.map((x) => [
             dimension === 'page' ? <PageLabel ctx={c} path={x.label} /> : x.label,
@@ -55,6 +89,18 @@ export function Content({ ctx: c }: { ctx: Ctx }) {
             x.exits,
             pct(x.exits, x.views),
             sec(x.active),
+            ...(canWatch(c)
+              ? [
+                  <div className="tools" onClick={(e) => e.stopPropagation()}>
+                    {dimension === 'page' && (
+                      <button className="bare" onClick={() => openHeat(x.label)}>
+                        Heatmap
+                      </button>
+                    )}
+                    <PlayLatest ctx={c} filters={{ [dimension]: x.label }} />
+                  </div>,
+                ]
+              : []),
           ])}
           onClick={(i) => c.apply(dimension, pages[i].label)}
         />
@@ -65,7 +111,13 @@ export function Content({ ctx: c }: { ctx: Ctx }) {
       >
         <Table
           cols={['Previous', 'Page', 'Next', 'Views', 'Sessions']}
-          rows={paths.map((x) => [x.previous, x.page, x.following, n(x.views), n(x.sessions)])}
+          rows={paths.map((x) => [
+            ...[x.previous, x.page, x.following].map((path) =>
+              path?.startsWith('/') ? <PageLabel ctx={c} path={path} /> : path,
+            ),
+            n(x.views),
+            n(x.sessions),
+          ])}
           onClick={(i) => c.apply('page', paths[i].page)}
         />
       </Panel>
@@ -75,7 +127,14 @@ export function Content({ ctx: c }: { ctx: Ctx }) {
       >
         <Table
           cols={['Action', 'Label', 'Page', 'Occurrences', 'Views', 'Sessions']}
-          rows={filtered.map((e) => [e.kind, e.label, e.page, e.total, e.views, e.sessions])}
+          rows={filtered.map((e) => [
+            e.kind,
+            e.label,
+            <PageLabel ctx={c} path={e.page} />,
+            e.total,
+            e.views,
+            e.sessions,
+          ])}
           onClick={(i) => c.apply('action', filtered[i].kind + ' · ' + filtered[i].label)}
         />
       </Panel>
@@ -189,7 +248,14 @@ export function Performance({ ctx: c }: { ctx: Ctx }) {
         caption="75th percentile · p75 thresholds apply to LCP, CLS and INP. Route timing measures client-side navigation. A dash means no reading."
       >
         <Table
-          cols={['Metric', 'Samples', 'Median', 'p75', 'Prior p75', 'Change', 'Above threshold']}
+          cols={[
+            'Metric',
+            'Samples',
+            'Median',
+            'p75',
+            ...(c.report.prior ? ['Prior p75', 'Change'] : []),
+            'Above threshold',
+          ]}
           rows={['LCP', 'INP', 'CLS', 'TTFB', 'FCP', 'Load', 'Route'].map((m) => {
             const curr = rows.find((p) => p.period === 1 && p.metric === m && p.dimension === 'total'),
               prev = rows.find((p) => p.period === 0 && p.metric === m && p.dimension === 'total')
@@ -198,8 +264,9 @@ export function Performance({ ctx: c }: { ctx: Ctx }) {
               n(curr?.samples),
               timing(m, curr?.median),
               value(curr),
-              timing(m, prev?.p75),
-              <Change cur={curr?.p75} prev={prev?.p75} invert />,
+              ...(c.report.prior
+                ? [timing(m, prev?.p75), <Change cur={curr?.p75} prev={prev?.p75} invert />]
+                : []),
               max[m] ? n(curr?.slow) : '—',
             ]
           })}
@@ -216,7 +283,7 @@ export function Performance({ ctx: c }: { ctx: Ctx }) {
         <Table
           cols={[dim, 'Samples', 'Median', 'p75', 'Slow views']}
           rows={groups.map((p) => [
-            p.label,
+            dim === 'page' ? <PageLabel ctx={c} path={p.label} /> : p.label,
             n(p.samples) + (p.samples < 50 ? ' · small sample' : ''),
             timing(metric, p.median),
             value(p),
@@ -225,13 +292,17 @@ export function Performance({ ctx: c }: { ctx: Ctx }) {
           onClick={(i) => c.apply(dim, groups[i].label)}
         />
         <footer>
+          {canWatch(c) && (
+            <button className="bare" onClick={() => c.go('Replays', { slow: metric })}>
+              Watch slow sessions
+            </button>
+          )}
           Slow readings exceed {timing(metric, max[metric] || 1000)}.{' '}
           {!!totals(c.report).sessions && (
             <button
               className="bare"
               onClick={() => {
-                c.apply('slow', metric)
-                c.go('Sessions')
+                c.go('Sessions', { slow: metric })
               }}
             >
               Inspect slow sessions <ArrowRight />
@@ -264,6 +335,13 @@ export function Goals({ ctx: c }: { ctx: Ctx }) {
             .filter((x: Row) => x.kind === kind && x.label === label)
             .reduce((sum: number, x: Row) => sum + x.total, 0)
   const rules: Row[] = c.settings.data.goals || []
+  const [selected, selectGoal] = useState('')
+  const options = Array.from(new Set<string>([...rows, ...rules].map((g) => g.name)))
+  const goal = options.includes(selected)
+    ? selected
+    : options.includes(c.filters.goal)
+      ? c.filters.goal
+      : options[0]
   const [steps, choose] = useState<string[]>([]),
     [minutes, setMinutes] = useState(30)
   const events: Row[] = c.report.events || []
@@ -371,9 +449,17 @@ export function Goals({ ctx: c }: { ctx: Ctx }) {
             n(g.sessions),
             pct(g.sessions, s.sessions),
           ])}
-          onClick={(i) => c.apply('goal', rows[i].name)}
+          onClick={(i) => {
+            selectGoal(rows[i].name)
+            document.getElementById('goal-details')?.scrollIntoView({ behavior: 'smooth' })
+          }}
         />
       </Panel>
+      {goal && (
+        <div id="goal-details">
+          <GoalBreakdown ctx={c} goal={goal} choose={selectGoal} options={options} />
+        </div>
+      )}
       <Panel title="Ordered funnel" caption="One count per session. Other events may occur between steps.">
         <div className="pad">
           <div className="tools">
@@ -453,7 +539,7 @@ export function Goals({ ctx: c }: { ctx: Ctx }) {
               )
               return [
                 e.label,
-                e.page,
+                <PageLabel ctx={c} path={e.page} />,
                 e.views,
                 clicks.reduce((s, x) => s + x.total, 0),
                 clicks.reduce((s, x) => s + x.views, 0),
@@ -477,30 +563,151 @@ export function Goals({ ctx: c }: { ctx: Ctx }) {
     </>
   )
 }
+function GoalBreakdown({
+  ctx: c,
+  goal,
+  choose,
+  options,
+}: {
+  ctx: Ctx
+  goal: string
+  choose: (s: string) => void
+  options: string[]
+}) {
+  const [dimension, by] = useState('page')
+  const { data, busy, error } = useData<Row[]>(
+    () => c.api('goal-breakdown', { ...c.range, filters: c.filters, goal, dimension }),
+    [goal, dimension, c.report.now],
+  )
+  return (
+    <Panel
+      title="Goal breakdown"
+      tools={
+        <div className="tools">
+          <button className="bare" onClick={() => c.apply('goal', goal)}>
+            Filter by goal
+          </button>
+          <select aria-label="Goal to analyse" value={goal} onChange={(e) => choose(e.target.value)}>
+            {options.map((g) => (
+              <option key={g}>{g}</option>
+            ))}
+          </select>
+          <select aria-label="Break down by" value={dimension} onChange={(e) => by(e.target.value)}>
+            {Object.entries({
+              page: 'Conversion page',
+              landing: 'Landing page',
+              channel: 'Channel',
+              source: 'Source',
+              campaign: 'Campaign',
+              device: 'Device',
+              country: 'Country',
+            }).map(([k, v]) => (
+              <option value={k} key={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+        </div>
+      }
+      caption="Rate is converting sessions divided by all recognised sessions in each row. The goal filter is removed from the denominator. Conversion pages count only actions on that page."
+    >
+      {data ? (
+        <Table
+          cols={[dimension, 'Sessions', 'Converting sessions', 'Events', 'Rate', '']}
+          rows={data.map((x) => [
+            ['page', 'landing'].includes(dimension) ? (
+              <PageLabel ctx={c} path={x.label} />
+            ) : dimension === 'country' ? (
+              locationLabel(x.label)
+            ) : (
+              x.label
+            ),
+            n(x.sessions),
+            n(x.converted),
+            n(x.events),
+            pct(x.converted, x.sessions),
+            !!x.converted && <PlayLatest ctx={c} filters={{ goal, [dimension]: x.label }} />,
+          ])}
+        />
+      ) : (
+        <State busy={busy} error={error} />
+      )}
+    </Panel>
+  )
+}
+function FunnelReplays({
+  ctx: c,
+  steps,
+  minutes,
+  depth,
+}: {
+  ctx: Ctx
+  steps: string[]
+  minutes: number
+  depth: number
+}) {
+  const { data, busy, error } = useData<Row[]>(
+    () =>
+      c.api('sessions', { ...c.range, filters: { ...c.filters, recorded: 'yes' }, steps, minutes, depth }),
+    [steps, minutes, depth, c.report.now],
+  )
+  return (
+    <div className="pad">
+      <h3>Dropped after {steps[depth - 1]}</h3>
+      {data?.length ? (
+        <Table
+          cols={['Started', 'Landing page', 'Device', '']}
+          rows={data.map((x) => [
+            stamp(x.at, c.site.zone),
+            <PageLabel ctx={c} path={x.landing} />,
+            x.tech.device,
+            <button onClick={() => c.play(x.recording)}>Play</button>,
+          ])}
+        />
+      ) : (
+        <State busy={busy} error={error} message="No retained recordings of this drop-off" />
+      )}
+    </div>
+  )
+}
 function Funnel({ ctx: c, steps, minutes }: { ctx: Ctx; steps: string[]; minutes: number }) {
+  const [depth, drill] = useState(0)
   const { data, busy, error } = useData(
     () => c.api('report', { ...c.range, filters: c.filters, steps, minutes }),
     [steps, minutes, c.report.now],
   )
   return data ? (
-    <Table
-      cols={['Step', 'Sessions', 'From start', 'Dropped']}
-      rows={(data.funnel || []).map((x: Row, i: number, a: Row[]) => [
-        x.step + '. ' + x.name,
-        x.sessions,
-        pct(x.sessions, a[0].sessions),
-        i ? a[i - 1].sessions - x.sessions : '—',
-      ])}
-    />
+    <>
+      <Table
+        cols={['Step', 'Sessions', 'From start', 'Dropped', '']}
+        rows={(data.funnel || []).map((x: Row, i: number, a: Row[]) => [
+          x.step + '. ' + x.name,
+          x.sessions,
+          pct(x.sessions, a[0].sessions),
+          i ? a[i - 1].sessions - x.sessions : '—',
+          i > 0 && a[i - 1].sessions > x.sessions && canWatch(c) && (
+            <button className="bare" onClick={() => drill(depth === i ? 0 : i)}>
+              Watch drop-offs
+            </button>
+          ),
+        ])}
+      />
+      {depth > 0 && depth < steps.length && (
+        <FunnelReplays ctx={c} steps={steps} minutes={minutes} depth={depth} />
+      )}
+    </>
   ) : (
     <State busy={busy} error={error} />
   )
 }
 export function Marketing({ ctx: c, ads }: { ctx: Ctx; ads: boolean }) {
   const [outcome, set] = useState('signup')
+  const [revision, reload] = useState(0)
   const { data, busy, error } = useData(
     () => c.api('marketing', { ...c.range, outcome }),
-    [outcome, c.report.now],
+    [outcome, c.report.now, revision],
+    4000,
+    (report) => report.importing,
   )
   if (!data) return <State busy={busy} error={error} />
   const facts: Row[] = data.facts || [],
@@ -508,6 +715,15 @@ export function Marketing({ ctx: c, ads }: { ctx: Ctx; ads: boolean }) {
     runs: Row[] = data.runs || []
   const total = facts.find((f) => f.level === 'total'),
     ai = facts.find((f) => f.level === 'ai')
+  const latest =
+    total?.latest &&
+    new Date(total.latest).toLocaleDateString('en-NZ', {
+      timeZone: 'UTC',
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    })
+  const checked = runs.some((r) => r.provider === 'search' && r.days > 0)
   return (
     <>
       <Panel
@@ -516,23 +732,45 @@ export function Marketing({ ctx: c, ads }: { ctx: Ctx; ads: boolean }) {
           <div className="tools">
             {!ads && c.admin && <button onClick={() => c.go('Settings')}>Connection settings</button>}
             <button
+              disabled={data.importing}
               onClick={async () => {
                 try {
                   await c.api('sync', c.range)
+                  reload((x) => x + 1)
                   c.alert('Import started')
                 } catch (e: any) {
                   c.alert(e.message)
                 }
               }}
             >
-              Sync dates
+              {data.importing ? 'Import in progress…' : 'Sync dates'}
             </button>
           </div>
         }
         caption="Account dates · site filters do not apply to external data. Missing or withheld terms are excluded."
       >
+        {!ads && (
+          <div className="pad" role="status">
+            {latest ? (
+              <strong>
+                Latest results in this range · {latest} · {n(total.days)} {total.days === 1 ? 'day' : 'days'}{' '}
+                with data
+              </strong>
+            ) : checked ? (
+              'Google returned no results for the dates checked so far.'
+            ) : data.importing ? (
+              'Checking the newest dates first.'
+            ) : (
+              'No Search Console dates checked in this range.'
+            )}
+            {data.importing ? ' This report updates automatically during import.' : ''}
+            {checked && (!latest || total.latest < c.range.end)
+              ? ' Recent dates may still be pending in Google Search Console.'
+              : ''}
+          </div>
+        )}
         <Table
-          cols={['Account', 'Dates received', 'Failed days', 'Last successful refresh']}
+          cols={['Account', 'Dates checked successfully', 'Failed days', 'Last successful refresh']}
           rows={runs
             .filter((r) => r.provider === (ads ? 'ads' : 'search'))
             .map((x) => [x.account, x.days, x.failures, stamp(x.refreshed, c.site.zone)])}
@@ -620,7 +858,7 @@ export function Marketing({ ctx: c, ads }: { ctx: Ctx; ads: boolean }) {
                 rows={facts
                   .filter((f) => f.level === k)
                   .map((f) => [
-                    f.label,
+                    k.endsWith('page') ? <PageLabel ctx={c} path={f.label} /> : f.label,
                     n(f.impressions),
                     n(f.clicks),
                     pct(f.clicks, f.impressions),
@@ -631,8 +869,7 @@ export function Marketing({ ctx: c, ads }: { ctx: Ctx; ads: boolean }) {
           ))}
           <button
             onClick={() => {
-              c.apply('channel', 'AI assistants')
-              c.go('Acquisition')
+              c.go('Acquisition', { channel: 'AI assistants' })
             }}
           >
             Explore first-party assistant referrals <ArrowRight />

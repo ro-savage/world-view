@@ -1,6 +1,6 @@
 with data as (
  select provider,account,zone,currency,level,label,campaign,sum(clicks) clicks,sum(impressions) impressions,
- sum(cost) cost,sum(position*impressions)/nullif(sum(impressions),0) as position,count(distinct day) days
+ sum(cost) cost,sum(position*impressions)/nullif(sum(impressions),0) as position,count(distinct day) days,max(day) latest
  from marketing.facts where site=$1 and day between $2 and $3
  and (provider<>'search' or not exists(select from marketing.search_connections c where c.site=$1 and c.account<>marketing.facts.account)) group by 1,2,3,4,5,6,7
 ), spend as (select *,count(*) over(partition by campaign) copies from data where provider='ads' and level='campaign'),

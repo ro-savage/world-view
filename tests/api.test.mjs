@@ -140,6 +140,8 @@ test('100 eligible sessions, 20 pricing views, 12 clicks, 4 durable outcomes, an
     r.funnel.map((x) => x.sessions),
     [20, 10, 4],
   )
+  const dropoffs = await call('sessions', { steps: ['Pricing', 'CTA', 'Demo'], depth: 2, minutes: 30 })
+  assert.equal(dropoffs.length, 6)
   assert.equal(r.goals.find((g) => g.name === 'CTA').total, 12)
   assert.equal(r.goals.find((g) => g.name === 'Demo').total, 4)
   assert.equal(r.performance.find((m) => m.dimension === 'total').p75, 325)
@@ -172,7 +174,11 @@ test('sample boundaries, chunk gaps, invalid vocabulary and site isolation', asy
   const partial = await request(path)
   assert.equal(partial.complete, false)
   assert.equal(partial.frames.length, 1)
-  await request('/wv/' + site + '/record', packet, 403)
+  assert.equal(partial.segments[0].duration, 1000, 'the missing packet cuts off the later end frame')
+  assert.equal(partial.segments[0].complete, false)
+  const isolated = name + '-other'
+  await fixture(isolated)
+  await request('/wv/' + isolated + '/record', packet, 403)
   const only = summary(await request('/api/v1/' + name + '/report', {}))
   assert.equal(only.views, 1)
   assert.equal(only.selected, 1)
@@ -297,4 +303,77 @@ test('Any click combines retained clicks, outbound links and downloads for just 
   assert.equal(report.clicks.cta, 3)
   assert.equal(report.clicks.newsletter, 1)
   assert.equal(summary(await call('report', { filters: { goal: 'any-click' } })).sessions, 1)
+})
+
+test('report tools count only goal pages, keep nonconverters and map recorded clicks', async () => {
+  const name = site + 'tools'
+  await fixture(name)
+  const call = (path, body) => request('/api/v1/' + name + '/' + path, body)
+  const at = Date.now() - 60000
+  const first = view({ at })
+  await send(first, name)
+  const detail = view({
+    route: '/detail',
+    at: at + 2000,
+    parent: first.id,
+    events: [0, 1].map((i) => ({ at: at + 2200 + i, kind: 'click', label: 'cta', id: uuid() })),
+  })
+  await send(detail, name)
+  await send(view({ at, route: '/detail', token: uuid() }), name)
+  await call('goals', {
+    name: 'Tickets',
+    kind: 'click',
+    label: 'cta',
+    unit: 'event',
+    enabled: true,
+    engaged: true,
+    backfill: true,
+  })
+  const breakdown = await call('goal-breakdown', {
+    goal: 'Tickets',
+    dimension: 'page',
+    filters: { goal: 'Tickets' },
+  })
+  const row = breakdown.find((x) => x.label === '/detail')
+  assert.deepEqual([row.sessions, row.converted, row.events], [2, 1, 2])
+  assert.equal(breakdown.find((x) => x.label === '/').converted, 0)
+  assert.equal((await call('goal-breakdown', { goal: 'Tickets', dimension: 'device' }))[0].converted, 1)
+  await request(
+    '/wv/' + name + '/record',
+    {
+      id: first.id,
+      token: first.token,
+      v: 1,
+      seq: 0,
+      version: 1,
+      frames: [
+        {
+          ms: 0,
+          change: { kind: 'Snapshot', root: { id: 1, tag: 0 }, width: 1000, height: 500, x: 0, y: 0 },
+        },
+        ...[10, 60, 200].map((ms) => ({ ms, change: { kind: 'Click', id: 1, x: 120, y: 100 } })),
+        { ms: 500, change: { kind: 'End' } },
+      ],
+    },
+    204,
+  )
+  const map = await call('heatmap', { page: '/', device: 'Desktop' })
+  assert.equal(map.clicks, 3)
+  assert.equal(map.repeats, 1)
+  assert.equal(map.cells[0].count, 3)
+  assert.ok(!JSON.stringify(map).includes('Snapshot'))
+  assert.equal((await call('heatmap', { page: '/', device: 'Mobile' })).clicks, 0)
+  const matching = await call('sessions', { filters: { goal: 'Tickets', recorded: 'yes' } })
+  assert.equal(matching[0].recording, first.id)
+  const current = await call('report', { compare: 'none' })
+  assert.equal(current.prior, null)
+  const comparison = await call('report', {
+    compare: 'custom',
+    compareStart: current.start,
+    compareEnd: current.end,
+  })
+  assert.equal(comparison.summary.find((x) => x.period === 0).views, 3)
+  assert.equal(comparison.changes.length, 0)
+  const annual = await call('report', { compare: 'year' })
+  assert.equal(annual.prior.slice(0, 4), String(Number(current.start.slice(0, 4)) - 1))
 })

@@ -130,7 +130,7 @@ test('one-button login, admin UI, invited user dashboard and logout', async (t) 
   const user = await browser.newPage()
   await signIn(user, 'ui@example.test')
   assert.equal(await user.getByRole('button', { name: 'Users', exact: true }).count(), 0)
-  await user.getByRole('button', { name: 'Settings', exact: true }).click()
+  await user.getByRole('link', { name: 'Settings', exact: true }).click()
   await user.getByText('Installation', { exact: true }).waitFor({ timeout: 5000 })
   await user.reload()
   await user.getByRole('button', { name: 'Sign out' }).waitFor()
@@ -257,7 +257,7 @@ test('admin can choose a Search Console property and disconnect from Settings', 
   const page = await browser.newPage()
   page.setDefaultTimeout(6500)
   await signIn(page)
-  await page.locator('aside').getByRole('button', { name: 'Settings' }).click()
+  await page.locator('aside').getByRole('link', { name: 'Settings' }).click()
   await page.route('https://accounts.google.com/**', async (route) => {
     const url = await issue(route.request().url(), 'search@example.test', {}, false, true)
     await route.fulfill({ status: 302, headers: { location: url } })
@@ -271,4 +271,135 @@ test('admin can choose a Search Console property and disconnect from Settings', 
   page.on('dialog', (dialog) => dialog.accept())
   await page.getByRole('button', { name: 'Disconnect', exact: true }).click()
   await page.getByRole('button', { name: 'Connect Google Search Console' }).waitFor()
+})
+
+test('SEO report updates in place when the newest dates return no data during import', async (t) => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(8500)
+  await signIn(page)
+  let loads = 0
+  await page.route('**/api/v1/events/marketing', (route) => {
+    const importing = ++loads === 1
+    return route.fulfill({
+      json: {
+        importing,
+        runs: [
+          { provider: 'search', account: 'sc-domain:example.org', days: importing ? 2 : 7, failures: 0 },
+        ],
+        facts: importing
+          ? []
+          : [
+              {
+                level: 'total',
+                provider: 'search',
+                account: 'sc-domain:example.org',
+                days: 4,
+                latest: '2026-12-14',
+                clicks: 50,
+                impressions: 1708,
+              },
+            ],
+      },
+    })
+  })
+  await page.locator('aside').getByRole('link', { name: 'SEO & GEO' }).click()
+  await page.getByText(/Import in progress/).waitFor()
+  await page.getByText('1,708', { exact: true }).waitFor()
+  await page
+    .getByText(/14 Dec 2026/)
+    .first()
+    .waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Sync dates' }).isEnabled(), true)
+})
+
+test('dashboard links survive login, refresh, site switches and browser history', async (t) => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(5500)
+  const path = '/sites/events/seo-geo'
+  const response = await page.goto(site + path)
+  assert.equal(response.status(), 200)
+  await signIn(page, undefined, path)
+  const current = async (name, url) => {
+    await page.locator('aside a[aria-current="page"]').filter({ hasText: name }).waitFor()
+    await page.waitForURL(site + url)
+    assert.equal(new URL(page.url()).pathname, url)
+    assert.ok((await page.title()).includes(name))
+  }
+  await current('SEO & GEO', path)
+  const links = page.locator('aside a')
+  assert.equal(new Set(await links.evaluateAll((as) => as.map((a) => a.pathname))).size, 13)
+  await page.getByRole('button', { name: 'Connection settings' }).click()
+  await current('Settings', '/sites/events/settings')
+  await page.reload()
+  await current('Settings', '/sites/events/settings')
+  await page.goBack()
+  await current('SEO & GEO', path)
+  await page.goForward()
+  await current('Settings', '/sites/events/settings')
+  await page.locator('aside').getByRole('link', { name: 'Real time' }).click()
+  await current('Real time', '/sites/events/real-time')
+  await page.locator('aside .site').click()
+  await page.locator('button.option').filter({ hasText: 'fieldnotes.nz' }).click()
+  await current('Real time', '/sites/journal/real-time')
+  await page.goBack()
+  await current('Real time', '/sites/events/real-time')
+  assert.equal((await page.request.get(site + '/api/v1/missing')).status(), 404)
+})
+
+test('report shortcuts, dates and filters survive navigation, reload and history', async (t) => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(9000)
+  await signIn(page)
+  await page.locator('.plot').waitFor()
+  await page.getByRole('button', { name: 'Last 7 days', exact: true }).click()
+  await page.getByRole('button', { name: 'Last week', exact: true }).click()
+  await page.getByLabel('Compare with').selectOption('none')
+  await page.getByRole('button', { name: 'Apply dates' }).click()
+  await page.locator('.plot').waitFor()
+  assert.match(page.url(), /compare=none/)
+  await page.getByRole('button', { name: 'Mobile', exact: false }).first().click()
+  await page.locator('.filter').first().waitFor()
+  const url = page.url()
+  assert.match(url, /device=Mobile/)
+  await page.reload()
+  await page.locator('.plot').waitFor()
+  assert.match(await page.locator('.filter').first().innerText(), /Mobile/)
+  await page.getByRole('button', { name: 'Watch replays', exact: true }).first().click()
+  await page.waitForURL(/replays.*device=Mobile/)
+  await page.goBack()
+  assert.equal(page.url(), url)
+  await page.getByRole('button', { name: 'Reset', exact: true }).click()
+  await page.getByRole('link', { name: 'Content', exact: true }).click()
+  await page.getByRole('button', { name: 'Heatmap', exact: true }).first().click()
+  await page.getByRole('dialog').getByText('Scroll depth', { exact: true }).waitFor()
+  await page.getByLabel('Close', { exact: true }).click()
+  await page.getByRole('link', { name: 'Goals', exact: true }).click()
+  await page.getByText('Goal breakdown', { exact: true }).waitFor()
+  await page.getByLabel('Break down by').selectOption('device')
+  await page.getByText('Converting sessions', { exact: true }).first().waitFor()
+  await page.goto(site + '/sites/events/content#page=%2Flab%2F')
+  const lab = page
+    .locator('tr')
+    .filter({ has: page.locator('a[href$="/lab/"]') })
+    .first()
+  await lab.getByText('Upcoming events', { exact: false }).first().waitFor()
+  await lab.getByRole('button', { name: 'Heatmap' }).click()
+  await page.getByLabel('Heatmap device').selectOption('Mobile')
+  await page.locator('.heat svg ellipse').first().waitFor()
+  await page
+    .frameLocator('iframe[title="Recorded layout"]')
+    .frameLocator('iframe')
+    .locator('.card')
+    .first()
+    .waitFor()
+  await page.screenshot({ path: 'dist/heatmap.png' })
+  await page.getByLabel('Close', { exact: true }).click()
+  await lab.getByRole('button', { name: 'Play latest' }).click()
+  await page.getByRole('slider', { name: 'Seek' }).waitFor()
 })

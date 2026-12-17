@@ -8,6 +8,7 @@ import {
   State,
   Device,
   PageLabel,
+  pageName,
   locationLabel,
   useData,
   stamp,
@@ -92,6 +93,7 @@ export function Sessions({ ctx: c, only = false }: { ctx: Ctx; only?: boolean })
       }),
     [JSON.stringify(c.range), JSON.stringify(c.filters), offset, c.report.now],
   )
+  const standalone = only && !Object.keys(c.filters).length && ['owner', 'reviewer'].includes(c.site.role)
   const r = c.report.replay || {},
     s = c.report.summary?.find((x: Row) => x.period === 1) || {}
   return (
@@ -111,8 +113,8 @@ export function Sessions({ ctx: c, only = false }: { ctx: Ctx; only?: boolean })
           ]}
         />
       )}
-      {only && !s.sessions && ['owner', 'reviewer'].includes(c.site.role) && <Standalone ctx={c} />}
-      {(!only || s.sessions > 0 || !['owner', 'reviewer'].includes(c.site.role)) && (
+      {standalone && !s.sessions && <Standalone ctx={c} />}
+      {(!standalone || s.sessions > 0) && (
         <Panel
           title={only ? 'Recordings with analytics' : 'Session explorer'}
           caption={
@@ -139,7 +141,7 @@ export function Sessions({ ctx: c, only = false }: { ctx: Ctx; only?: boolean })
                 <button className="bare mono">{x.browser.slice(0, 8)}</button>,
                 x.entry.channel,
                 <Device tech={x.tech} />,
-                x.landing,
+                <PageLabel ctx={c} path={x.landing} />,
                 x.views,
                 sec(x.active),
                 x.recording ? (
@@ -168,7 +170,7 @@ export function Sessions({ ctx: c, only = false }: { ctx: Ctx; only?: boolean })
           <Pager offset={offset} count={data?.length || 0} size={30} set={set} />
         </Panel>
       )}
-      {only && s.sessions > 0 && ['owner', 'reviewer'].includes(c.site.role) && <Standalone ctx={c} />}
+      {standalone && s.sessions > 0 && <Standalone ctx={c} />}
       {only && c.demo && (
         <Panel title="Record a test visit">
           <p className="pad">
@@ -305,185 +307,295 @@ export function History({ ctx: c, id, close }: { ctx: Ctx; id: string; close: ()
     </Modal>
   )
 }
-type ReplayProps = { ctx: Ctx; id: string; close: () => void }
+type ReplayProps = { ctx: Ctx; id: string; fromHistory: boolean; close: () => void }
+type Chapter = {
+  id: string
+  page: string
+  tab: string
+  at: string
+  duration: number
+  available: boolean
+  complete: boolean
+}
+type Command = { index: number; offset: number; playing: boolean; serial: number }
+function clock(ms: number) {
+  const seconds = Math.floor(ms / 1000)
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
+}
 export function Replay(props: ReplayProps) {
-  const [segment, advance] = useState(props.id)
-  const [speed, setSpeed] = useState(1)
-  const [skip, setSkip] = useState(true)
+  const { data, error, busy } = useData<Row>(() => props.ctx.api('replay/' + props.id), [props.id])
+  if (!data)
+    return (
+      <Modal title="Session replay" close={props.close} wide>
+        <State error={error} busy={busy} />
+      </Modal>
+    )
+  const segments: Chapter[] = data.segments
+  let duration = 0
+  const pages = segments
+    .filter((s) => s.available)
+    .map((s) => {
+      const start = duration
+      duration += s.duration
+      return { ...s, start }
+    })
+  if (!pages.length)
+    return (
+      <Modal title="Session replay" close={props.close} wide>
+        <p>Recording no longer available.</p>
+      </Modal>
+    )
   return (
-    <Segment
-      key={segment}
+    <Timeline
       {...props}
-      id={segment}
-      autoPlay={segment !== props.id}
-      speed={speed}
-      skip={skip}
-      setSpeed={setSpeed}
-      setSkip={setSkip}
-      advance={advance}
+      initial={data}
+      pages={pages}
+      duration={duration}
+      gaps={segments.length - pages.length}
     />
   )
 }
-function Segment({
+type Page = Chapter & { start: number }
+function Timeline({
   ctx: c,
-  id,
   close,
-  autoPlay,
-  speed,
-  skip,
-  setSpeed,
-  setSkip,
-  advance,
+  id,
+  initial,
+  fromHistory,
+  pages,
+  duration,
+  gaps,
 }: ReplayProps & {
-  autoPlay: boolean
-  speed: number
-  skip: boolean
-  setSpeed: (v: number) => void
-  setSkip: (v: boolean) => void
-  advance: (v: string) => void
+  initial: Row
+  pages: Page[]
+  duration: number
+  gaps: number
 }) {
-  const { data: r, error, busy } = useData<Row>(() => c.api('replay/' + id), [id])
-  const index = r?.segments.findIndex((s: Row) => s.id === id)
-  const here = r?.segments[index]
-  const next = r?.segments[index + 1]
-  const linked = r?.complete && next?.available && next.parent === id && here?.tab && here.tab === next.tab
-  const port = useRef<MessagePort | null>(null)
-  const [state, set] = useState({ time: 0, duration: 1, playing: false, ready: false })
-  const send = (v: any) => port.current?.postMessage(v)
-  useEffect(() => () => port.current?.close(), [])
-  const seek = (time: number) => {
-    send({ time, play: false })
-    set((s) => ({ ...s, time, playing: false }))
+  const [speed, setSpeed] = useState(1)
+  const [skip, setSkip] = useState(true)
+  // History links cue a specific page. The session list always starts at the beginning.
+  const [command, setCommand] = useState<Command>(() => ({
+    index: fromHistory
+      ? Math.max(
+          0,
+          pages.findIndex((p) => p.id === id),
+        )
+      : 0,
+    offset: 0,
+    playing: false,
+    serial: 0,
+  }))
+  const [time, setTime] = useState(pages[command.index].start)
+  const [loaded, setLoaded] = useState<{ id: string; clicks: number[] }>()
+  const { index, playing } = command
+  const here = pages[index]
+  const ready = loaded?.id === here.id
+  function jump(position: number, play = playing) {
+    const i = pages.findLastIndex((p) => p.start <= position)
+    setTime(position)
+    setCommand((prev) => ({
+      index: i,
+      offset: position - pages[i].start,
+      playing: play && position < duration,
+      serial: prev.serial + 1,
+    }))
   }
+  function update(message: Row) {
+    if (message.command !== command.serial) return
+    if (message.finished) {
+      const next = pages[index + 1]
+      jump(next ? next.start : duration, Boolean(next))
+    } else if (playing) setTime(here.start + Math.min(here.duration, Math.max(0, message.time)))
+  }
+  const tabs = [...new Set(pages.map((p) => p.tab))]
   return (
-    <Modal title={'Session replay · ' + (r?.manifest.page || '')} close={close} wide>
-      {r ? (
-        <>
-          <div className="meta">
-            {stamp(r.manifest.at, c.site.zone)} · {r.recorder} ·{' '}
-            {r.complete ? 'Complete segment' : 'Partial recording · stopped at a gap'}
-            {linked ? ' · Continues to ' + next.page : ''}
-          </div>
-          {r.segments?.length > 1 && (
-            <div className="tools">
-              {r.segments.map((v: Row, i: number) => (
-                <button
-                  key={v.id}
-                  disabled={!v.available}
-                  className={v.id === id ? 'filter' : ''}
-                  onClick={() => {
-                    if (v.id !== id) advance(v.id)
-                  }}
-                >
-                  {i + 1}. {v.page}
-                  {!v.available ? ' · gap' : ''}
-                </button>
-              ))}
-            </div>
-          )}
-          <iframe
-            className="player"
-            title="Recording"
-            src="/player.html"
-            ref={(el) => {
-              el?.setAttribute('credentialless', '')
-            }}
-            onLoad={(e) => {
-              const ch = new MessageChannel()
-              port.current = ch.port1
-              ch.port1.onmessage = ({ data: d }) => {
-                if (d.connected) {
-                  send(r)
-                  return
-                }
-                if (d.ready) send({ speed, skip, play: autoPlay, time: 0 })
-                if (d.finished && linked) {
-                  advance(next.id)
-                  return
-                }
-                set((s) => ({ ...s, ...d }))
+    <Modal title={'Session replay · ' + pageName(c, here.page)} close={close} wide>
+      <div className="replay-meta">
+        <span>
+          Page {index + 1} of {pages.length} · {stamp(here.at, c.site.zone)}
+          {tabs.length > 1 && ' · Tab ' + (tabs.indexOf(here.tab) + 1)}
+          {!here.complete && ' · Partial page'}
+          {gaps > 0 && ' · ' + gaps + ' unrecorded ' + (gaps === 1 ? 'page' : 'pages') + ' skipped'}
+        </span>
+        {pages.length > 1 && (
+          <select aria-label="Replay page" value={index} onChange={(e) => jump(pages[+e.target.value].start)}>
+            {pages.map((p, i) => (
+              <option key={p.id} value={i}>
+                {clock(p.start)} · {i + 1}. {pageName(c, p.page)}
+                {!p.complete ? ' · partial' : ''}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      <div className="replay-screen">
+        {pages.slice(index, index + (ready ? 2 : 1)).map((p, i) => (
+          <Clip
+            key={p.id}
+            ctx={c}
+            page={p}
+            initial={p.id === id ? initial : undefined}
+            command={i === 0 ? command : null}
+            speed={speed}
+            skip={skip}
+            loaded={setLoaded}
+            update={update}
+          />
+        ))}
+      </div>
+      <div className="replay-track">
+        <input
+          aria-label="Seek"
+          className="slider"
+          type="range"
+          min={0}
+          max={duration}
+          value={time}
+          aria-valuetext={clock(time) + ' of ' + clock(duration)}
+          onChange={(e) => jump(+e.target.value)}
+        />
+        {pages.slice(1).map((p) => (
+          <i key={p.id} style={{ left: (p.start / duration) * 100 + '%' }} />
+        ))}
+      </div>
+      <div className="tools">
+        <button
+          className="primary"
+          disabled={!ready && !playing}
+          onClick={() => jump(time >= duration ? 0 : time, !playing)}
+        >
+          {playing ? <Pause /> : <Play />}
+          {playing ? 'Pause' : time >= duration ? 'Replay' : 'Play'}
+        </button>
+        <span className="replay-time">
+          {clock(time)} / {clock(duration)}
+        </span>
+        <select aria-label="Playback speed" value={speed} onChange={(e) => setSpeed(+e.target.value)}>
+          {[1, 2, 4, 8].map((v) => (
+            <option key={v} value={v}>
+              {v}×
+            </option>
+          ))}
+        </select>
+        <label className="inline">
+          <input type="checkbox" checked={skip} onChange={(e) => setSkip(e.target.checked)} /> Skip idle
+        </label>
+        <button
+          className="danger right"
+          onClick={async () => {
+            if (confirm('Delete the recording of this page permanently? Other recorded pages will remain.')) {
+              try {
+                await c.api('replay/' + here.id, undefined, 'DELETE')
+                close()
+                c.reload()
+              } catch (e: any) {
+                c.alert(e.message)
               }
-              e.currentTarget.contentWindow?.postMessage({}, location.origin, [ch.port2])
-            }}
-          />
-          <input
-            aria-label="Seek"
-            className="slider"
-            type="range"
-            min={0}
-            max={state.duration}
-            value={state.time}
-            onChange={(e) => seek(+e.target.value)}
-          />
-          <div className="tools">
-            <button
-              className="primary"
-              disabled={!state.ready}
-              onClick={() => send({ time: state.time, play: !state.playing })}
-            >
-              {state.playing ? <Pause /> : <Play />}
-              {state.playing ? 'Pause' : 'Play'}
+            }
+          }}
+        >
+          <Trash2 /> Delete page
+        </button>
+      </div>
+      {ready && loaded.clicks.length > 0 && (
+        <div className="tools">
+          {loaded.clicks.map((ms, i) => (
+            <button key={i} onClick={() => jump(here.start + Math.max(0, ms - 100), false)}>
+              Click · {clock(here.start + ms)}
             </button>
-            <span>
-              {sec(state.time / 1000)} / {sec(state.duration / 1000)}
-            </span>
-            <select
-              aria-label="Playback speed"
-              value={speed}
-              onChange={(e) => {
-                setSpeed(+e.target.value)
-                send({ speed: +e.target.value })
-              }}
-            >
-              {[1, 2, 4, 8].map((v) => (
-                <option key={v} value={v}>
-                  {v}×
-                </option>
-              ))}
-            </select>
-            <label className="inline">
-              <input
-                type="checkbox"
-                checked={skip}
-                onChange={(e) => {
-                  setSkip(e.target.checked)
-                  send({ skip: e.target.checked })
-                }}
-              />{' '}
-              Skip idle
-            </label>
-            <button
-              className="danger right"
-              onClick={async () => {
-                if (confirm('Delete this recording permanently?')) {
-                  try {
-                    await c.api('replay/' + id, undefined, 'DELETE')
-                    close()
-                    c.reload()
-                  } catch (e: any) {
-                    c.alert(e.message)
-                  }
-                }
-              }}
-            >
-              <Trash2 /> Delete
-            </button>
-          </div>
-          <div className="tools">
-            {r.frames
-              .filter((f: Row) => f.change.kind === 'Click')
-              .slice(0, 24)
-              .map((f: Row, i: number) => (
-                <button key={i} onClick={() => seek(Math.max(0, f.ms - r.frames[0].ms - 100))}>
-                  Click · {n(f.ms / 1000, 1)}s
-                </button>
-              ))}
-          </div>
-        </>
-      ) : (
-        <State busy={busy} error={error} />
+          ))}
+        </div>
       )}
     </Modal>
+  )
+}
+
+// Each page needs its own isolated rrweb node map and versioned styles.
+// Keep the next iframe paused and mounted so a transition only swaps visibility.
+function Clip({
+  ctx: c,
+  page,
+  initial,
+  command,
+  speed,
+  skip,
+  loaded,
+  update,
+}: {
+  ctx: Ctx
+  page: Page
+  initial?: Row
+  command: Command | null
+  speed: number
+  skip: boolean
+  loaded: (v: { id: string; clicks: number[] }) => void
+  update: (message: Row) => void
+}) {
+  const [retry, again] = useState(0)
+  const { data, error } = useData<Row>(
+    () => (initial ? Promise.resolve(initial) : c.api('replay/' + page.id + '?clip=true')),
+    [page.id, retry],
+  )
+  const active = command !== null
+  const [port, connect] = useState<MessagePort>()
+  const channel = useRef<MessagePort | null>(null)
+  useEffect(() => () => channel.current?.close(), [])
+  useEffect(() => {
+    if (port)
+      port.onmessage = ({ data }) => {
+        if (command) update(data)
+      }
+  }, [port, command, update])
+  useEffect(() => {
+    if (!port || !active || !data) return
+    loaded({
+      id: page.id,
+      clicks: data.frames
+        .filter((f: Row) => f.change.kind === 'Click')
+        .slice(0, 24)
+        .map((f: Row) => f.ms),
+    })
+  }, [port, active, data, page.id, loaded])
+  useEffect(() => {
+    port?.postMessage({ speed, skip })
+  }, [port, speed, skip])
+  useEffect(() => {
+    if (!port) return
+    port.postMessage(
+      command
+        ? { play: command.playing, time: command.offset, command: command.serial }
+        : { play: false, time: 0 },
+    )
+  }, [port, command])
+  if (error)
+    return command ? (
+      <div className="empty" role="alert">
+        {error}
+        <button onClick={() => again(retry + 1)}>Retry</button>
+      </div>
+    ) : null
+  if (!data) return command ? <State busy /> : null
+  return (
+    <iframe
+      className="player"
+      title={command ? 'Recording' : 'Next recorded page'}
+      aria-hidden={!command}
+      style={{ visibility: command ? 'visible' : 'hidden' }}
+      src="/player.html"
+      ref={(el) => {
+        el?.setAttribute('credentialless', '')
+      }}
+      onLoad={(e) => {
+        channel.current?.close()
+        const ch = new MessageChannel()
+        channel.current = ch.port1
+        ch.port1.onmessage = ({ data: d }) => {
+          if (d.connected) ch.port1.postMessage({ frames: data.frames, manifest: data.manifest })
+          if (d.ready) connect(ch.port1)
+        }
+        e.currentTarget.contentWindow?.postMessage({}, location.origin, [ch.port2])
+      }}
+    />
   )
 }
 export function Live({ ctx: c }: { ctx: Ctx }) {

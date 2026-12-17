@@ -16,7 +16,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tower_http::{
-    compression::CompressionLayer, services::ServeDir, set_header::SetResponseHeaderLayer,
+    compression::CompressionLayer,
+    services::{ServeDir, ServeFile},
+    set_header::SetResponseHeaderLayer,
 };
 use uuid::Uuid;
 mod admin;
@@ -27,6 +29,7 @@ mod login;
 mod replay;
 mod report;
 mod search;
+mod titles;
 use admin::*;
 mod geo;
 use geo::Geo;
@@ -39,6 +42,7 @@ struct App {
     demo: bool,
     geo: Option<Arc<Geo>>,
     proxy: Option<String>,
+    imports: Arc<Mutex<HashMap<String, usize>>>,
     limits: Arc<Mutex<HashMap<String, (i64, u32)>>>,
     slots: Arc<tokio::sync::Semaphore>,
 }
@@ -181,6 +185,7 @@ async fn main() -> anyhow::Result<()> {
         root,
         proxy,
         geo,
+        imports: Default::default(),
         limits: Default::default(),
         slots: Arc::new(tokio::sync::Semaphore::new(2)),
     };
@@ -190,6 +195,7 @@ async fn main() -> anyhow::Result<()> {
     if env::args().nth(1).as_deref() == Some("maintain") {
         return Ok(());
     }
+    tokio::spawn(titles::worker(app.clone()));
     let jobs = app.clone();
     tokio::spawn(async move {
         loop {
@@ -244,6 +250,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/{site}/settings", get(settings).put(update))
         .route("/api/v1/{site}/grants/{actor}", put(grant).delete(revoke))
         .route("/api/v1/{site}/goals", post(goal))
+        .route("/api/v1/{site}/goal-breakdown", post(report::goals))
+        .route("/api/v1/{site}/heatmap", post(replay::heatmap))
         .route("/api/v1/{site}/outcomes", post(outcome))
         .route("/api/v1/{site}/saved", post(save).delete(unsave))
         .route("/api/v1/{site}/report", post(report::stats))
@@ -271,6 +279,10 @@ async fn main() -> anyhow::Result<()> {
         router = router.nest_service("/lab", ServeDir::new("dist/lab"));
     }
     let router = router
+        .route_service(
+            "/sites/{site}/{page}",
+            ServeFile::new("dist/public/index.html"),
+        )
         .fallback_service(ServeDir::new("dist/public"))
         .layer(axum::middleware::map_response(async |mut r: Response| {
             if r.status() == StatusCode::UNPROCESSABLE_ENTITY {

@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { useState, useEffect, type ReactNode } from 'react'
+import { useMemo, useState, useEffect, type ReactNode } from 'react'
 import {
   Activity,
   UserCog,
@@ -29,6 +29,7 @@ import {
   ChartNoAxesCombined,
 } from 'lucide-react'
 import './app.css'
+import { Period, selection, reportHash, dimensions } from './period'
 import { type Ctx, type Row, Panel, State, Modal, Pick, Table, day, short, totals, useData, n } from './ui'
 import { Overview } from './overview'
 import { Sessions, History, Replay, Live } from './history'
@@ -50,13 +51,51 @@ const icons = {
   Archive: ChartNoAxesCombined,
   Settings: Settings2,
 }
+const slug = (page: string) => page.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+const dashboardPath = (site: string, page: string) => '/sites/' + encodeURIComponent(site) + '/' + slug(page)
+
+function readRoute(path = location.pathname + location.hash) {
+  const query = new URLSearchParams(location.search)
+  const match = /^\/sites\/([\w.-]+)\/([a-z-]+)$/.exec(path.split('#')[0])
+  return {
+    hash: path.includes('#') ? path.slice(path.indexOf('#')) : '',
+    site: match?.[1] || query.get('site') || '',
+    page: query.has('search')
+      ? 'Settings'
+      : Object.keys(icons).find((name) => slug(name) === match?.[2]) || 'Overview',
+  }
+}
+function initialRoute() {
+  // Restore a local dashboard path and its report fragment after Google sign-in.
+  try {
+    const path = sessionStorage.getItem('wv-return')
+    sessionStorage.removeItem('wv-return')
+    if (path && location.pathname === '/' && !location.search) return readRoute(path)
+  } catch {}
+  return readRoute()
+}
+
 function App() {
   const [auth, setAuth] = useState<Row>(),
     [me, setMe] = useState<Row | null>(),
     [error, msg] = useState(''),
-    [site, pick] = useState(() => new URLSearchParams(location.search).get('site') || ''),
+    [route, setRoute] = useState(initialRoute),
     [add, newSite] = useState(false),
     [team, manage] = useState(false)
+  function navigate(site: string, page: string, hash = '') {
+    const path = dashboardPath(site, page) + hash
+    if (path !== location.pathname + location.hash) history.pushState(null, '', path)
+    setRoute({ site, page, hash })
+  }
+  useEffect(() => {
+    const restore = () => {
+      setRoute(readRoute())
+      newSite(false)
+      manage(false)
+    }
+    window.addEventListener('popstate', restore)
+    return () => window.removeEventListener('popstate', restore)
+  }, [])
   async function loadSites() {
     try {
       setAuth(await request('sites'))
@@ -124,7 +163,7 @@ function App() {
     ) : null
   const sites: Row[] = auth.sites.filter((s: Row) => !['stats', 'server'].includes(s.role))
   const current: Row | undefined =
-    sites.find((s) => s.site === site) ||
+    sites.find((s) => s.site === route.site) ||
     (auth.demo ? sites.find((s) => s.site === 'events') : undefined) ||
     sites[0]
   const modal = (
@@ -159,7 +198,7 @@ function App() {
               },
             })
             await loadSites()
-            pick(String(f.get('site')))
+            navigate(String(f.get('site')), 'Overview')
             newSite(false)
           } catch (e: any) {
             msg(e.message)
@@ -194,7 +233,9 @@ function App() {
           key={current.site}
           site={current}
           sites={sites}
-          pick={pick}
+          page={route.page}
+          hash={route.hash}
+          navigate={navigate}
           demo={auth.demo}
           add={() => newSite(true)}
           leave={leave}
@@ -227,7 +268,9 @@ function Logo() {
 function Dashboard({
   site,
   sites,
-  pick,
+  page,
+  hash,
+  navigate,
   demo,
   add,
   leave,
@@ -238,15 +281,17 @@ function Dashboard({
   email: string
   site: Row
   sites: Row[]
-  pick: (s: string) => void
+  page: string
+  hash: string
+  navigate: (site: string, page: string, hash?: string) => void
   demo: boolean
   add: () => void
   leave: () => void
 }) {
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: site.zone }).format(new Date())
-  const [page, nav] = useState(new URLSearchParams(location.search).has('search') ? 'Settings' : 'Overview'),
-    [range, dates] = useState<Row>({ start: day(today, -6), end: today }),
-    [filters, filter] = useState<Row>({})
+  const { range, filters } = useMemo(() => selection(hash, today), [hash, today])
+  const bookmark = reportHash(range, filters, today)
+  const filter = (next: Row) => navigate(site.site, page, reportHash(range, next, today))
   const [menu, toggle] = useState(false),
     [popup, show] = useState(''),
     [revision, bump] = useState(0),
@@ -256,11 +301,10 @@ function Dashboard({
   const [dimension, select] = useState('channel')
   const api = (path: string, body?: any, method?: string) => request(site.site + '/' + path, body, method)
   const reload = () => bump((v) => v + 1)
-  const go = (next: string) => {
-    nav(next)
+  const go = (next: string, extra: Row = {}) => {
+    navigate(site.site, next, reportHash(range, { ...filters, ...extra }, today))
     toggle(false)
     show('')
-    if (next === 'Replays' && range.end !== today) dates({ start: day(today, -6), end: today })
     window.scrollTo(0, 0)
   }
   const { data: settings, error } = useData<Row>(() => api('settings'), [revision])
@@ -302,6 +346,22 @@ function Dashboard({
   }
   const title = (s: Row) =>
     demo && s.site === 'events' ? 'techevents.co.nz' : demo && s.site === 'journal' ? 'fieldnotes.nz' : s.host
+  useEffect(() => {
+    const path = dashboardPath(site.site, page)
+    if (location.pathname + location.hash !== path + bookmark) {
+      const callback = new URLSearchParams(location.search).get('search')
+      history.replaceState(
+        null,
+        '',
+        path + (callback ? '?search=' + encodeURIComponent(callback) : '') + bookmark,
+      )
+    }
+    document.title = page + ' · ' + title(site) + ' · World View'
+    toggle(false)
+    show('')
+    inspect('')
+    play('')
+  }, [site.site, page, bookmark])
   const dateLabel =
     range.end === today && range.start === day(today, -6)
       ? 'Last 7 days'
@@ -314,10 +374,20 @@ function Dashboard({
     names.map((name) => {
       const Icon = icons[name as keyof typeof icons]
       return (
-        <button key={name} className={page === name ? 'selected' : ''} onClick={() => go(name)}>
+        <a
+          key={name}
+          href={dashboardPath(site.site, name) + bookmark}
+          className={page === name ? 'selected' : ''}
+          aria-current={page === name ? 'page' : undefined}
+          onClick={(e) => {
+            if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
+            e.preventDefault()
+            go(name)
+          }}
+        >
           <Icon />
           {name}
-        </button>
+        </a>
       )
     })
   const saved = settings?.data.saved || []
@@ -369,7 +439,7 @@ function Dashboard({
         return <Goals ctx={c} />
       case 'Sessions':
       case 'Replays':
-        return <Sessions key={page} ctx={c} only={page === 'Replays'} />
+        return <Sessions key={page + bookmark} ctx={c} only={page === 'Replays'} />
       case 'Google Ads':
       case 'SEO & GEO':
         return <Marketing key={page} ctx={c} ads={page === 'Google Ads'} />
@@ -460,6 +530,14 @@ function Dashboard({
         <div className="headline">
           <h1>{page}</h1>
           <div className="tools">
+            {filterable &&
+              !['Replays', 'Sessions'].includes(page) &&
+              ['owner', 'reviewer'].includes(site.role) && (
+                <button onClick={() => go('Replays')}>
+                  <PlaySquare />
+                  Watch replays
+                </button>
+              )}
             {filterable && (
               <button onClick={() => show('filter')}>
                 <SlidersHorizontal /> Filters
@@ -498,9 +576,9 @@ function Dashboard({
             </button>
           </div>
         )}
-        {range.end === today && controls && (
+        {range.end === today && controls && page !== 'SEO & GEO' && page !== 'Google Ads' && (
           <p className="info">
-            Includes today. The comparison stops at the same local time.
+            Includes today. {range.compare !== 'none' ? 'The comparison stops at the same local time.' : ''}
             {page === 'Overview' ? ' Updates every 30 seconds.' : ''}
           </p>
         )}
@@ -540,7 +618,7 @@ function Dashboard({
               key={s.site}
               className="option"
               onClick={() => {
-                pick(s.site)
+                navigate(s.site, page)
                 close()
                 toggle(false)
               }}
@@ -562,50 +640,17 @@ function Dashboard({
         </Modal>
       )}
       {popup === 'dates' && (
-        <Modal title="Reporting period" close={close}>
-          <div className="tools">
-            <button
-              onClick={() => {
-                dates({ start: day(today, -7), end: day(today, -1) })
-                close()
-              }}
-            >
-              7 complete days
-            </button>
-            {[1, 7, 14, 30, 60, 90].map((v) => (
-              <button
-                key={v}
-                onClick={() => {
-                  dates({ start: day(today, 1 - v), end: today })
-                  close()
-                }}
-              >
-                {v === 1 ? 'Today' : v + ' days'}
-              </button>
-            ))}
-          </div>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              const d = Object.fromEntries(new FormData(e.currentTarget))
-              if (d.start <= d.end) {
-                dates(d)
-                close()
-              } else alert('Choose a later end date')
-            }}
-          >
-            <div className="fields">
-              {['start', 'end'].map((k) => (
-                <label key={k}>
-                  {k}
-                  <input name={k} type="date" required defaultValue={range[k]} max={today} />
-                </label>
-              ))}
-            </div>
-            <p>Compared with the previous period in {site.zone}.</p>
-            <button className="primary">Apply dates</button>
-          </form>
-        </Modal>
+        <Period
+          range={range}
+          today={today}
+          zone={site.zone}
+          comparison={filterable}
+          close={close}
+          apply={(r) => {
+            navigate(site.site, page, reportHash(r, filters, today))
+            close()
+          }}
+        />
       )}
       {popup === 'filter' && (
         <Modal title="Filter sessions" close={close}>
@@ -617,37 +662,7 @@ function Dashboard({
           >
             <label>
               Dimension
-              <Pick
-                options={[
-                  'channel',
-                  'without',
-                  'domain',
-                  'source',
-                  'medium',
-                  'campaign',
-                  'content',
-                  'term',
-                  'group',
-                  'landing',
-                  'page',
-                  'route',
-                  'exit',
-                  'device',
-                  'browser',
-                  'os',
-                  'language',
-                  'country',
-                  'region',
-                  'city',
-                  'release',
-                  'goal',
-                  'action',
-                  'return',
-                  'original',
-                ]}
-                value={dimension}
-                set={select}
-              />
+              <Pick options={dimensions} value={dimension} set={select} />
             </label>
             <label>
               {dimension === 'without' ? 'Exclude channel' : 'Equals'}
@@ -695,6 +710,7 @@ function Dashboard({
           key={recording}
           ctx={c}
           id={recording}
+          fromHistory={Boolean(person)}
           close={() => {
             play('')
             inspect('')

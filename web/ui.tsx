@@ -26,7 +26,7 @@ export type Ctx = {
   range: Row
   filters: Row
   apply: (d: string, v: string) => void
-  go: (page: string) => void
+  go: (page: string, extra?: Row) => void
   api: (path: string, body?: any, method?: string) => Promise<any>
   reload: () => void
   inspect: (browser: string) => void
@@ -56,16 +56,23 @@ export const stamp = (date: string, z: string) =>
         minute: '2-digit',
       })
     : '—'
-export function useData<T = any>(load: () => Promise<T>, deps: any[], refreshMs = 0) {
+export function useData<T = any>(
+  load: () => Promise<T>,
+  deps: any[],
+  refreshMs = 0,
+  refreshWhile?: (data: T) => boolean,
+) {
   const [state, set] = useState<{ data?: T; error?: string; busy: boolean }>({ busy: true })
   useEffect(() => {
     let active = true,
-      running = false
+      running = false,
+      polling = true
     async function update() {
       if (running) return
       running = true
       try {
         const data = await load()
+        polling = refreshWhile?.(data) ?? true
         if (active) set({ data, busy: false })
       } catch (e: any) {
         if (active) set({ error: e.message, busy: false })
@@ -78,7 +85,11 @@ export function useData<T = any>(load: () => Promise<T>, deps: any[], refreshMs 
     const refresh = () => {
       if (!document.hidden) void update()
     }
-    const timer = refreshMs ? window.setInterval(refresh, refreshMs) : undefined
+    const timer = refreshMs
+      ? window.setInterval(() => {
+          if (polling) refresh()
+        }, refreshMs)
+      : undefined
     if (refreshMs) document.addEventListener('visibilitychange', refresh)
     return () => {
       active = false
@@ -207,7 +218,7 @@ export function Table({
                 onClick={() => onClick?.(i)}
                 tabIndex={onClick ? 0 : undefined}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') onClick?.(i)
+                  if (e.key === 'Enter' && e.target === e.currentTarget) onClick?.(i)
                 }}
               >
                 {row.map((c, j) => (
@@ -325,11 +336,24 @@ const regions = new Intl.DisplayNames(['en'], { type: 'region' })
 export function locationLabel(code?: string) {
   return code && /^[A-Z]{2}$/.test(code) ? regions.of(code) || code : code || 'Unknown'
 }
+export function pageName(c: Ctx, path: string) {
+  const titles = c.settings?.titles
+  return titles && Object.hasOwn(titles, path) ? titles[path] : path
+}
 export function PageLabel({ ctx: c, path }: { ctx: Ctx; path: string }) {
+  if (!path) return <>—</>
+  const name = pageName(c, path)
   const link = /^\/(?!\/)[a-zA-Z0-9/_-]*$/.test(path) && !path.split('/').some((x) => x === '..' || x === '.')
   return (
     <span className="inline">
-      {path}
+      {name !== path ? (
+        <span className="page-name" title={name}>
+          {name}
+          <small>{path}</small>
+        </span>
+      ) : (
+        path
+      )}
       {link && (
         <a
           className="visit-page"

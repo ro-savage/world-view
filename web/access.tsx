@@ -25,7 +25,16 @@ export async function request(path: string, data?: unknown, method?: string) {
 export function Login() {
   return (
     <div className="login">
-      <button type="button" onClick={() => location.assign('/auth/google')}>
+      <button
+        type="button"
+        onClick={() => {
+          try {
+            if (location.pathname.startsWith('/sites/'))
+              sessionStorage.setItem('wv-return', location.pathname+location.hash)
+          } catch {}
+          location.assign('/auth/google')
+        }}
+      >
         <svg viewBox="0 0 48 48" aria-hidden="true" stroke="none">
           <path
             fill="#EA4335"

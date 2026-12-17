@@ -199,6 +199,7 @@ for (const mode of ['proxy', 'subdomain', 'central']) {
           await wait(550)
           const another = await api(path, undefined, 200, 'GET')
           assert.equal(another.segments.length, 2)
+          assert.ok(another.segments.every((segment) => segment.available && segment.duration >= 1000))
           assert.equal(another.segments[1].parent, packet.id)
           if (mode === 'central') {
             await api(path, undefined, 200, 'DELETE')

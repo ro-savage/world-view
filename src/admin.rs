@@ -310,7 +310,11 @@ pub async fn settings(State(a): State<App>, Path(s): Path<String>, h: HeaderMap)
     let admin = auth(&a, &h, &s, "admin").await.is_ok();
     let (p, v) = policy(&a, &s).await?;
     let data:Value=sqlx::query_scalar("select jsonb_build_object('goals',(select jsonb_agg(g order by name,version desc) from goals.rules g where site=$1),'saved',(select jsonb_agg(t order by name) from reporting.saved t where site=$1),'grants',(select jsonb_agg(jsonb_build_object('actor',actor,'role',role)) from core.grants where site=$1 and $2),'audit',(select jsonb_agg(t) from (select * from core.audit where site=$1 and $2 order by at desc limit 50)t))").bind(&s).bind(admin).fetch_one(&a.db).await?;
-    Ok(Json(json!({"policy":p,"version":v,"data":data})))
+    let titles:Option<Value>=sqlx::query_scalar("select labels from reporting.titles where site=$1 and host=$2 and updated>now()-interval '24 hours'")
+      .bind(&s).bind(&p.host).fetch_optional(&a.db).await?;
+    Ok(Json(
+        json!({"policy":p,"version":v,"data":data,"titles":titles}),
+    ))
 }
 #[derive(Deserialize)]
 pub struct Role {

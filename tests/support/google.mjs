@@ -133,7 +133,7 @@ export async function issue(redirect, email = admin, changes = {}, invalidSignat
   return callback.href
 }
 
-export async function signIn(page, email = admin) {
+export async function signIn(page, email = admin, path = '') {
   assert.ok(origin && process.env.WV_TEST_GOOGLE_PORT, 'Only available in the isolated test suite')
   await page.route(
     origin + '/auth/google',
@@ -145,7 +145,7 @@ export async function signIn(page, email = admin) {
     },
     { times: 1 },
   )
-  await page.goto(origin)
+  await page.goto(origin + path)
   await page.getByRole('button', { name: 'Sign in with Google' }).click()
   await page.getByRole('button', { name: 'Sign out' }).waitFor({ state: 'attached', timeout: 8000 })
 }

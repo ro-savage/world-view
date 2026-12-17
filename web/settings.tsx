@@ -418,7 +418,7 @@ function SearchConsole({ ctx: c }: { ctx: Ctx }) {
   const [message, setMessage] = useState('')
   const { data, error } = useData<Row>(() => c.api('search-console'), [revision], 15000)
   useEffect(() => {
-    if (result) history.replaceState(null, '', location.pathname)
+    if (result) history.replaceState(null, '', location.pathname+location.hash)
   }, [result])
   async function action(method: string, body?: Row) {
     setPending(true)

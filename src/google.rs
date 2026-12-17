@@ -62,14 +62,34 @@ async fn connected(a: &App, site: Option<&str>) -> Result<Vec<Account>> {
         })
         .collect()
 }
-pub async fn initial(a: &App, s: &str, days: i64) -> Result<()> {
-    let list = connected(a, Some(s)).await?;
+// The worker is local to this server. Count overlapping jobs so one finishing
+// cannot stop a dashboard refresh while another is still running.
+struct Import(Arc<Mutex<HashMap<String, usize>>>, String);
+impl Import {
+    fn start(a: &App, s: &str) -> Self {
+        *a.imports.lock().unwrap().entry(s.into()).or_default() += 1;
+        Self(a.imports.clone(), s.into())
+    }
+}
+impl Drop for Import {
+    fn drop(&mut self) {
+        let mut jobs = self.0.lock().unwrap();
+        if let Some(n) = jobs.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                jobs.remove(&self.1);
+            }
+        }
+    }
+}
+fn backfill(a: &App, s: &str, list: Vec<Account>, end: NaiveDate, days: i64) {
+    let job = Import::start(a, s);
     let app = a.clone();
-    let today = Utc::now().date_naive();
     tokio::spawn(async move {
+        let _job = job;
         for c in list {
-            for i in 1..=days {
-                if !run(&app, &c, today - Duration::days(i))
+            for i in 0..days {
+                if !run(&app, &c, end - Duration::days(i))
                     .await
                     .unwrap_or(false)
                 {
@@ -78,6 +98,16 @@ pub async fn initial(a: &App, s: &str, days: i64) -> Result<()> {
             }
         }
     });
+}
+pub async fn initial(a: &App, s: &str, days: i64) -> Result<()> {
+    let list = connected(a, Some(s)).await?;
+    backfill(
+        a,
+        s,
+        list,
+        Utc::now().date_naive() - Duration::days(1),
+        days,
+    );
     Ok(())
 }
 #[derive(Default)]
@@ -402,6 +432,7 @@ pub async fn scheduled(a: &App) {
         Err(_) => eprintln!("Search Console connections unavailable"),
     }
     for c in list {
+        let _job = Import::start(a, &c.site);
         for offset in 1..=7 {
             let day = Utc::now().date_naive() - Duration::days(offset);
             let recent=sqlx::query_scalar::<_,bool>("select exists(select from marketing.runs where site=$1 and provider=$2 and account=$3 and day=$4 and at>now()-interval '23 hours')").bind(&c.site).bind(&c.provider).bind(&c.account).bind(day).fetch_one(&a.reads).await;
@@ -438,18 +469,7 @@ pub async fn sync(
     }
     check((0..=490).contains(&(d.end - d.start).num_days()) && d.end <= Utc::now().date_naive())?;
     audit(&a, &s, &who, "sync", "").await?;
-    tokio::spawn(async move {
-        for c in list {
-            for i in 0..=(d.end - d.start).num_days() {
-                if !run(&a, &c, d.end - Duration::days(i))
-                    .await
-                    .unwrap_or(false)
-                {
-                    break;
-                }
-            }
-        }
-    });
+    backfill(&a, &s, list, d.end, (d.end - d.start).num_days() + 1);
     Ok(Json(json!(true)))
 }
 pub async fn report(
@@ -460,15 +480,17 @@ pub async fn report(
 ) -> Result {
     auth(&a, &h, &s, "analyst").await?;
     check((0..=730).contains(&(d.end - d.start).num_days()))?;
-    Ok(Json(
-        sqlx::query_scalar(include_str!("../sql/marketing.sql"))
-            .bind(s)
-            .bind(d.start)
-            .bind(d.end)
-            .bind(d.outcome.unwrap_or("signup".into()))
-            .fetch_one(&a.reads)
-            .await?,
-    ))
+    // Sample before reading so a job finishing during this query triggers one final fetch.
+    let importing = a.imports.lock().unwrap().contains_key(&s);
+    let mut report: Value = sqlx::query_scalar(include_str!("../sql/marketing.sql"))
+        .bind(s)
+        .bind(d.start)
+        .bind(d.end)
+        .bind(d.outcome.unwrap_or("signup".into()))
+        .fetch_one(&a.reads)
+        .await?;
+    report["importing"] = json!(importing);
+    Ok(Json(report))
 }
 
 #[cfg(test)]

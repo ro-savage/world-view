@@ -34,7 +34,7 @@ try {
     'Real time',
     'Overview',
   ]) {
-    await page.locator('aside').getByRole('button', { name, exact: true }).click()
+    await page.locator('aside').getByRole('link', { name, exact: true }).click()
     await page.waitForTimeout(260)
     if (name === 'Content') {
       const link = page.locator('a[href*="/events/3"]').first()

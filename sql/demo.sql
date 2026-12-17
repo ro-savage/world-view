@@ -13,6 +13,8 @@ create temporary table new_sites on commit drop as
  'css',$css$*{box-sizing:border-box}body{font:15px system-ui;margin:0;color:#182a38;background:#f3f6fa}main{max-width:760px;margin:auto;padding:24px}nav{display:flex;justify-content:space-between;align-items:center;font-weight:700}.hero{padding:22px 0}h1{font-size:32px;letter-spacing:-1px;margin:8px 0}.eyebrow,.tag{color:#087669;font-weight:600}.filters{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}button,.action,input{padding:10px 14px;border-radius:10px;border:1px solid #c8d1dd;background:white;color:#142a37;cursor:pointer}.chosen,.action{background:#006960;color:white}.card{display:flex;align-items:center;gap:18px;padding:20px 14px;background:white;border:1px solid #dee5eb;border-radius:14px;margin:10px 0}.date{padding:9px;background:#e5f4f2;border-radius:9px;text-align:center;font-weight:bold;color:#006960}.place{font-size:13px;color:#687586}.content{flex:1}a{color:inherit;text-decoration:none}strong{display:block;margin-bottom:4px}small{display:block}input{width:100%}$css$)
  from unnest(array['events','journal']) s on conflict do nothing returning *)
  select * from added;
+insert into reporting.titles(site,host,labels)
+ select site,config->>'host',jsonb_build_object('/','Events home','/lab/','Upcoming events','/lab/detail/','Dev meetup','/events/301','Design systems') from new_sites;
 insert into core.policies select site,version,config,now() from new_sites;
 insert into goals.rules
  select site,name,1,kind,label,unit,engaged,now()-interval '91 days','owner',true from new_sites cross join (values

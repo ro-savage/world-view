@@ -18,6 +18,7 @@ import {
   palettes,
   SymbolIcon,
   stamp,
+  PageLabel,
 } from './ui'
 import { ArrowRight, ChartNoAxesCombined } from 'lucide-react'
 const metrics = [
@@ -32,13 +33,32 @@ function Trend({ ctx: c }: { ctx: Ctx }) {
   const r = c.report,
     [metric, setMetric] = useState(pageOnly ? 'views' : 'browsers'),
     [focus, setFocus] = useState<number>()
-  const current = totals(r),
-    previous = totals(r, 0)
+  const current = totals(r)
+  let previous: Row = totals(r, 0)
+  const archived: Row[] = r.priorArchive || []
+  const historical = archived.length > 0
   const length = Math.round((Date.parse(r.end) - Date.parse(r.start)) / 86400000) + 1
-  const days = new Map<string, Row>((r.days || []).map((x: Row) => [x.day, x]))
+  const priorLength = r.prior ? Math.round((Date.parse(r.priorEnd) - Date.parse(r.prior)) / 86400000) + 1 : 0
+  const currentDays = new Map<string, Row>(
+    (r.days || []).filter((x: Row) => x.period === 1).map((x: Row) => [x.day, x]),
+  )
+  const priorDays = new Map<string, Row>(
+    (r.days || []).filter((x: Row) => x.period === 0).map((x: Row) => [x.day, x]),
+  )
+  for (const row of archived) priorDays.set(row.day, row)
+  if (historical) {
+    previous = {}
+    if (priorDays.size === priorLength)
+      previous.views = Array.from(priorDays.values()).reduce((sum, x) => sum + x.views, 0)
+  }
   const data = Array.from({ length }, (_, i) => {
     const date = day(r.start, i)
-    return { date, now: days.get(date)?.[metric], prev: days.get(day(date, -length))?.[metric] }
+    const priorDate = r.prior && length === priorLength ? day(r.prior, i) : null
+    return {
+      date,
+      now: currentDays.get(date)?.[metric],
+      prev: priorDate ? priorDays.get(priorDate)?.[metric] : undefined,
+    }
   })
   const peak = Math.max(1, ...data.flatMap((d) => [d.now || 0, d.prev || 0]))
   const unit = Math.pow(10, Math.floor(Math.log10(peak / 4)))
@@ -81,7 +101,7 @@ function Trend({ ctx: c }: { ctx: Ctx }) {
           <div>
             <span>Page views</span>
             <strong>{n(current.views)}</strong>
-            <Change cur={current.views} prev={previous.views} />
+            {r.prior && <Change cur={current.views} prev={previous.views} />}
           </div>
           <button className="bare" onClick={() => c.go('Real time')}>
             See live activity <ArrowRight />
@@ -94,7 +114,7 @@ function Trend({ ctx: c }: { ctx: Ctx }) {
               <span>{title}</span>
               <div>
                 <strong>{n(current[k])}</strong>
-                <Change cur={current[k]} prev={previous[k]} />
+                {r.prior && <Change cur={current[k]} prev={previous[k]} />}
               </div>
             </button>
           ))}
@@ -105,12 +125,29 @@ function Trend({ ctx: c }: { ctx: Ctx }) {
           <i />
           {short(r.start)} – {short(r.end)}
         </span>
-        <span>
-          <i />
-          {short(r.prior)} – {short(day(r.start, -1))}
-        </span>
+        {r.prior && (
+          <span>
+            <i />
+            {r.prior} – {r.priorEnd}
+          </span>
+        )}
         <small>Daily · {r.zone}</small>
       </div>
+      {r.prior && (
+        <>
+          {historical ? (
+            <p className="info">
+              Archive comparison · Only unfiltered page views are retained for older dates. {priorDays.size}{' '}
+              of {priorLength} days available.
+            </p>
+          ) : !priorDays.size ? (
+            <p className="info">No comparison data for these dates and filters.</p>
+          ) : null}
+          {length !== priorLength && (
+            <p className="info">Different period lengths · Comparing totals only.</p>
+          )}
+        </>
+      )}
       <div
         className="plot"
         onPointerLeave={() => setFocus(undefined)}
@@ -180,9 +217,11 @@ function Trend({ ctx: c }: { ctx: Ctx }) {
             <div>
               Selected <b>{n(selected.now)}</b>
             </div>
-            <div>
-              Previous <b>{n(selected.prev)}</b>
-            </div>
+            {r.prior && length === priorLength && (
+              <div>
+                Comparison <b>{n(selected.prev)}</b>
+              </div>
+            )}
             {notes
               .filter((s: Row) => s.data.day === selected.date)
               .map((s: Row) => (
@@ -269,6 +308,43 @@ export function Overview({ ctx: c }: { ctx: Ctx }) {
   return (
     <>
       <Trend ctx={c} key={s.sessions ? 'visits' : 'views'} />
+      {r.prior && !r.priorArchive?.length && !r.changes?.length && (
+        <details className="definitions">
+          <summary>What’s changed</summary>
+          <p>
+            {totals(r, 0).views
+              ? 'No large changes. A row must reach five in one period and change by at least three.'
+              : 'No matching traffic was recorded in the comparison period. Try a different date range.'}
+          </p>
+        </details>
+      )}
+      {r.prior && !r.priorArchive?.length && r.changes?.length > 0 && (
+        <Panel
+          title="What’s changed"
+          caption="Largest absolute changes versus the comparison period. Pages count views, channels count sessions and goals count converting sessions."
+        >
+          <Table
+            cols={['Item', 'Measure', 'Comparison', 'Current', 'Change']}
+            limit={4}
+            rows={r.changes.map((x: Row) => [
+              x.dimension === 'page' ? <PageLabel ctx={c} path={x.label} /> : x.label,
+              x.dimension === 'page' ? 'Views' : x.dimension === 'goal' ? 'Goal sessions' : 'Sessions',
+              n(x.previous),
+              n(x.value),
+              <b className={x.delta > 0 ? 'rise' : 'fall'}>
+                {x.delta > 0 ? '+' : ''}
+                {n(x.delta)} · {x.previous ? pct(x.delta, x.previous) : 'New'}
+              </b>,
+            ])}
+            onClick={(i) => {
+              const x = r.changes[i]
+              c.go(x.dimension === 'goal' ? 'Goals' : x.dimension === 'page' ? 'Content' : 'Acquisition', {
+                [x.dimension]: x.label,
+              })
+            }}
+          />
+        </Panel>
+      )}
       {!s.sessions && (
         <div className="meta">
           <ChartNoAxesCombined />{' '}

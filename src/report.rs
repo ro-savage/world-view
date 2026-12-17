@@ -4,12 +4,47 @@ use super::*;
 pub struct Range {
     pub start: Option<NaiveDate>,
     pub end: Option<NaiveDate>,
-    filters: HashMap<String, String>,
+    pub filters: HashMap<String, String>,
     pub offset: i64,
     steps: Vec<String>,
     minutes: Option<i32>,
+    depth: Option<i32>,
+    compare: Option<String>,
+    #[serde(rename = "compareStart")]
+    compare_start: Option<NaiveDate>,
+    #[serde(rename = "compareEnd")]
+    compare_end: Option<NaiveDate>,
+    goal: Option<String>,
+    dimension: Option<String>,
+    pub page: Option<String>,
+    pub device: Option<String>,
 }
 impl Range {
+    fn comparison(
+        &self,
+        lo: NaiveDate,
+        hi: NaiveDate,
+    ) -> Result<(Option<NaiveDate>, Option<NaiveDate>)> {
+        let (a, b) = match self.compare.as_deref().unwrap_or("previous") {
+            "previous" => (lo - (hi - lo) - Duration::days(1), lo - Duration::days(1)),
+            "year" => (lo - chrono::Months::new(12), hi - chrono::Months::new(12)),
+            "custom" => (
+                self.compare_start
+                    .ok_or(Error::Bad("Choose comparison dates"))?,
+                self.compare_end
+                    .ok_or(Error::Bad("Choose comparison dates"))?,
+            ),
+            "none" => return Ok((None, None)),
+            _ => return Err(Error::Bad("Unknown comparison")),
+        };
+        check(
+            (0..=730).contains(&(b - a).num_days())
+                && a >= NaiveDate::from_ymd_opt(1800, 1, 1).unwrap()
+                && b < NaiveDate::from_ymd_opt(2200, 1, 1).unwrap(),
+        )?;
+        Ok((Some(a), Some(b)))
+    }
+
     pub async fn dates(&self, a: &App, site: &str) -> Result<(NaiveDate, NaiveDate)> {
         let hi = match self.end {
             Some(d) => d,
@@ -52,11 +87,14 @@ pub async fn stats(
 ) -> Result {
     auth(&a, &h, &s, "stats").await?;
     let (lo, hi) = r.dates(&a, &s).await?;
+    let (prev, end) = r.comparison(lo, hi)?;
     let data: Value = sqlx::query_scalar(STATS)
         .bind(s)
         .bind(lo)
         .bind(hi)
         .bind(json!(r.filters))
+        .bind(prev)
+        .bind(end)
         .bind(json!(r.steps))
         .bind(r.minutes.unwrap_or(30).clamp(1, 1440) as f64)
         .fetch_one(&a.reads)
@@ -78,7 +116,12 @@ pub async fn sessions(
             .bind(lo)
             .bind(hi)
             .bind(json!(r.filters))
+            .bind(None::<NaiveDate>)
+            .bind(None::<NaiveDate>)
             .bind(r.offset)
+            .bind(r.depth)
+            .bind(r.steps)
+            .bind(r.minutes.unwrap_or(30).clamp(1, 1440) as f64)
             .fetch_one(&a.reads)
             .await?,
     ))
@@ -154,4 +197,37 @@ pub async fn portfolio(State(a): State<App>, h: HeaderMap, Json(r): Json<Range>)
  from core.sites s left join reporting.pages p on s.site=p.site and at>=($2::date)::timestamp at time zone zone and at<($3::date+1)::timestamp at time zone zone and at>now()-interval '90 days'
  where s.site=any($1) group by s.site,s.zone)d").bind(allowed).bind(lo).bind(hi).fetch_one(&a.reads).await?;
     Ok(Json(rows))
+}
+
+pub async fn goals(
+    State(a): State<App>,
+    Path(s): Path<String>,
+    h: HeaderMap,
+    Json(mut r): Json<Range>,
+) -> Result {
+    auth(&a, &h, &s, "stats").await?;
+    let (lo, hi) = r.dates(&a, &s).await?;
+    let goal = r.goal.ok_or(Error::Bad("Choose a goal"))?;
+    let dimension = r.dimension.unwrap_or_else(|| "page".into());
+    check(matches!(
+        dimension.as_str(),
+        "page" | "landing" | "channel" | "source" | "campaign" | "device" | "country"
+    ))?;
+    // Filtering out nonconverters first would make every rate look like 100%.
+    r.filters.remove("goal");
+    let data = sqlx::query_scalar(concat!(
+        include_str!("../sql/base.sql"),
+        include_str!("../sql/goal-breakdown.sql")
+    ))
+    .bind(s)
+    .bind(lo)
+    .bind(hi)
+    .bind(json!(r.filters))
+    .bind(None::<NaiveDate>)
+    .bind(None::<NaiveDate>)
+    .bind(goal)
+    .bind(dimension)
+    .fetch_one(&a.reads)
+    .await?;
+    Ok(Json(data))
 }

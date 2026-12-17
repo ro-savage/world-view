@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+case "${1:-}" in
+  ""|.*|*[!a-zA-Z0-9_-]*) echo "Usage: bin/deploy <installation>" >&2; exit 2 ;;
+esac
+runner="deployments/$1/deploy.sh"
+test -f "$runner" || { echo "Missing private deployment at $runner" >&2; exit 1; }
+exec bash "$runner"

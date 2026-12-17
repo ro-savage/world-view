@@ -14,17 +14,19 @@
  from filtered p group by 1,2
 ), dims as (
  select p.*, d.key dimension,coalesce(nullif(d.value,''),'Unknown') label from pages p
- cross join lateral jsonb_each_text((entry-'rule'-'paid'-'conflict')||tech||jsonb_build_object('page',page,'route',route,'landing',landing,'exit',exit_page,'original',original->>'channel')) d
+ cross join lateral jsonb_each_text((entry-'rule'-'paid'-'conflict')||tech||jsonb_build_object('country',coalesce(tech->>'country','Unknown'),'page',page,'route',route,'landing',landing,'exit',exit_page,'original',original->>'channel')) d
 ), breakdown as (
  select *,row_number() over(partition by dimension order by sessions desc,views desc,label) rank from (
  select dimension,label,count(*) views,count(distinct visit) sessions,count(distinct browser) browsers,count(distinct visit) filter(where repeat_visit) repeat_visit,
  round(avg(active) filter(where visit is not null),1) active,count(distinct visit) filter(where visit in(select visit from hits where current_period=1)) converting,
  count(distinct visit) filter(where page=landing) entries,count(distinct visit) filter(where page=exit_page) exits
- from dims group by 1,2 having dimension not in ('region','city') or count(distinct browser)>=5
+ from dims group by 1,2 having dimension not in ('region','city') or count(distinct browser)>=5 or count(*) filter(where visit is null)>=5
  ) d
 ), interactions as (
  select kind,label,p.page,count(*) total,count(distinct e.view_id) views,count(distinct p.visit) sessions,count(distinct p.browser) browsers
- from traffic.events e join pages p on e.site=p.site and e.view_id=p.id group by 1,2,3 order by total desc limit 200
+ from traffic.events e join pages p on e.site=p.site and e.view_id=p.id group by 1,2,3
+), clicks as (
+ select label,sum(total) total from interactions where reporting.is_click(kind) group by label
 ), nexts as (
  select page,case when previous_id=parent then previous_page else 'Start / unlinked' end previous,
  case when next_parent=id then next_page else 'No linked page' end following,count(*) views,count(distinct visit) sessions
@@ -67,7 +69,8 @@ select jsonb_build_object(
  'summary',(select jsonb_agg(t) from summary t),
  'days',(select jsonb_agg(t order by day) from days t),
  'breakdown',(select jsonb_agg(t order by rank) from breakdown t where rank<=100),
- 'events',(select jsonb_agg(t) from interactions t),
+ 'events',(select jsonb_agg(t) from (select * from interactions order by total desc limit 200) t),
+ 'clicks',(select jsonb_object_agg(label,total) from clicks),
  'paths',(select jsonb_agg(t) from nexts t),
  'performance',(select jsonb_agg(t order by slow desc) from timings t),
  'goals',(select jsonb_agg(t order by total desc) from results t),

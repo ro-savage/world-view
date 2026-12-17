@@ -18,23 +18,37 @@ import {
   pct,
   totals,
   breakdown,
+  PageLabel,
   Change,
 } from './ui'
 import { Audience } from './overview'
 import { ArrowRight, Plus } from 'lucide-react'
 export function Content({ ctx: c }: { ctx: Ctx }) {
-  const pages = breakdown(c, 'page'),
+  const [group, setGroup] = useState('Pages')
+  const dimension = group === 'Pages' ? 'page' : 'route'
+  const pages = breakdown(c, dimension),
     events: Row[] = c.report.events || [],
     paths: Row[] = c.report.paths || []
   const [k, set] = useState('All actions')
   const filtered = events.filter((e) => k === 'All actions' || e.kind === k)
   return (
     <>
-      <Panel title="Page engagement">
+      <Panel
+        title="Page engagement"
+        tools={<Tabs value={group} set={setGroup} options={['Pages', 'Routes']} />}
+      >
         <Table
-          cols={['Page', 'Views', 'Sessions', 'Entries', 'Exits', 'Exit rate', 'Active / view']}
+          cols={[
+            dimension === 'page' ? 'Page' : 'Route',
+            'Views',
+            'Sessions',
+            'Entries',
+            'Exits',
+            'Exit rate',
+            'Active / view',
+          ]}
           rows={pages.map((x) => [
-            x.label,
+            dimension === 'page' ? <PageLabel ctx={c} path={x.label} /> : x.label,
             x.views,
             x.sessions,
             x.entries,
@@ -42,7 +56,7 @@ export function Content({ ctx: c }: { ctx: Ctx }) {
             pct(x.exits, x.views),
             sec(x.active),
           ])}
-          onClick={(i) => c.apply('page', pages[i].label)}
+          onClick={(i) => c.apply(dimension, pages[i].label)}
         />
       </Panel>
       <Panel
@@ -78,7 +92,10 @@ export function Visitors({ ctx: c }: { ctx: Ctx }) {
         options={['device', 'browser', 'major', 'os', 'language', 'viewport', 'release']}
       />
       <Rank ctx={c} title="Estimated location" options={['country', 'region', 'city']} />
-      <p>Location is approximate. Regions and cities require at least five recognised browsers.</p>
+      <p>
+        Locations are estimates. Regions and cities require five recognised browsers or five anonymous page
+        views in the selection.
+      </p>
       <button onClick={() => c.go('Sessions')}>
         Explore browser histories <ArrowRight />
       </button>
@@ -209,15 +226,17 @@ export function Performance({ ctx: c }: { ctx: Ctx }) {
         />
         <footer>
           Slow readings exceed {timing(metric, max[metric] || 1000)}.{' '}
-          <button
-            className="bare"
-            onClick={() => {
-              c.apply('slow', metric)
-              c.go('Sessions')
-            }}
-          >
-            Inspect slow sessions <ArrowRight />
-          </button>
+          {!!totals(c.report).sessions && (
+            <button
+              className="bare"
+              onClick={() => {
+                c.apply('slow', metric)
+                c.go('Sessions')
+              }}
+            >
+              Inspect slow sessions <ArrowRight />
+            </button>
+          )}
         </footer>
       </Panel>
     </>
@@ -231,12 +250,19 @@ export function Goals({ ctx: c }: { ctx: Ctx }) {
     [unit, u] = useState('session')
   const rows: Row[] = c.report.goals || [],
     s = totals(c.report)
+  const clicks: Record<string, number> = c.report.clicks || {}
   const preview =
-    kind === 'page'
-      ? breakdown(c, 'route').find((x) => x.label === label)?.views
-      : (c.report.events || [])
-          .filter((x: Row) => x.kind === kind && x.label === label)
-          .reduce((sum: number, x: Row) => sum + x.total, 0)
+    kind === 'Any click'
+      ? label === '*'
+        ? Object.values(clicks).reduce((sum, count) => sum + count, 0)
+        : Object.hasOwn(clicks, label)
+          ? clicks[label]
+          : 0
+      : kind === 'page'
+        ? breakdown(c, 'route').find((x) => x.label === label)?.views
+        : (c.report.events || [])
+            .filter((x: Row) => x.kind === kind && x.label === label)
+            .reduce((sum: number, x: Row) => sum + x.total, 0)
   const rules: Row[] = c.settings.data.goals || []
   const [steps, choose] = useState<string[]>([]),
     [minutes, setMinutes] = useState(30)
@@ -261,7 +287,7 @@ export function Goals({ ctx: c }: { ctx: Ctx }) {
                 await c.api('goals', {
                   name,
                   label,
-                  kind,
+                  kind: kind === 'Any click' ? 'any-click' : kind,
                   unit: kind === 'confirmed' ? 'event' : unit,
                   enabled: !data.has('disable'),
                   engaged: data.has('engaged'),
@@ -283,6 +309,7 @@ export function Goals({ ctx: c }: { ctx: Ctx }) {
                 <Pick
                   options={[
                     'page',
+                    'Any click',
                     'click',
                     'outbound',
                     'download',
@@ -326,6 +353,8 @@ export function Goals({ ctx: c }: { ctx: Ctx }) {
               </label>
             </div>
             <p>
+              {kind === 'Any click' &&
+                'Includes regular clicks, outbound links and downloads with this label. '}
               Matching occurrences in report · {n(preview)}. Reusing a name creates a new version from now.
             </p>
             <button className="primary">Save goal</button>
@@ -438,7 +467,7 @@ export function Goals({ ctx: c }: { ctx: Ctx }) {
           rows={rules.map((r) => [
             r.name,
             r.version,
-            r.kind,
+            r.kind === 'any-click' ? 'Any click' : r.kind,
             r.label,
             stamp(r.effective, c.site.zone),
             r.enabled ? 'Enabled' : 'Disabled',

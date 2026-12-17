@@ -245,7 +245,7 @@ function Dashboard({
 }) {
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: site.zone }).format(new Date())
   const [page, nav] = useState('Overview'),
-    [range, dates] = useState<Row>({ start: day(today, -7), end: day(today, -1) }),
+    [range, dates] = useState<Row>({ start: day(today, -6), end: today }),
     [filters, filter] = useState<Row>({})
   const [menu, toggle] = useState(false),
     [popup, show] = useState(''),
@@ -268,7 +268,11 @@ function Dashboard({
     data: report,
     busy,
     error: problem,
-  } = useData<Row>(() => api('report', { ...range, filters }), [range, filters, revision])
+  } = useData<Row>(
+    () => api('report', { ...range, filters }),
+    [range, filters, revision],
+    ['Overview', 'Performance'].includes(page) && range.end === today ? 30000 : 0,
+  )
   useEffect(() => {
     if (notice) {
       const id = setTimeout(() => alert(''), 4500)
@@ -298,7 +302,7 @@ function Dashboard({
   const title = (s: Row) =>
     demo && s.site === 'events' ? 'techevents.co.nz' : demo && s.site === 'journal' ? 'fieldnotes.nz' : s.host
   const dateLabel =
-    range.end === day(today, -1) && range.start === day(today, -7)
+    range.end === today && range.start === day(today, -6)
       ? 'Last 7 days'
       : range.end === today && range.start === today
         ? 'Today'
@@ -331,7 +335,7 @@ function Dashboard({
   const content = () => {
     if (error || !settings) return <State error={error} busy={!error} />
     if (page === 'Settings') return <Settings ctx={c} key={revision} />
-    if (page === 'Real time') return <Live ctx={c} />
+    if (page === 'Real time') return <Live key={revision} ctx={c} />
     if (!report) return <State busy={busy} error={problem} />
     if (
       !totals(report).views &&
@@ -494,9 +498,20 @@ function Dashboard({
           </div>
         )}
         {range.end === today && controls && (
-          <p className="info">Today is still in progress. The comparison stops at the same local time.</p>
+          <p className="info">
+            Includes today. The comparison stops at the same local time.
+            {page === 'Overview' ? ' Updates every 30 seconds.' : ''}
+          </p>
         )}
         {content()}
+        {['Overview', 'Real time', 'Audience', 'Sessions'].includes(page) && (
+          <small>
+            Locations are approximate ·{' '}
+            <a href="https://db-ip.com" rel="noopener noreferrer" target="_blank">
+              IP Geolocation by DB-IP
+            </a>
+          </small>
+        )}
         {report && filterable && (
           <details className="definitions">
             <summary>Coverage & metric definitions</summary>
@@ -548,13 +563,19 @@ function Dashboard({
       {popup === 'dates' && (
         <Modal title="Reporting period" close={close}>
           <div className="tools">
+            <button
+              onClick={() => {
+                dates({ start: day(today, -7), end: day(today, -1) })
+                close()
+              }}
+            >
+              7 complete days
+            </button>
             {[1, 7, 14, 30, 60, 90].map((v) => (
               <button
                 key={v}
                 onClick={() => {
-                  dates(
-                    v === 1 ? { start: today, end: today } : { start: day(today, -v), end: day(today, -1) },
-                  )
+                  dates({ start: day(today, 1 - v), end: today })
                   close()
                 }}
               >

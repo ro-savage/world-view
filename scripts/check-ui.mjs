@@ -36,10 +36,29 @@ try {
   ]) {
     await page.locator('aside').getByRole('button', { name, exact: true }).click()
     await page.waitForTimeout(260)
+    if (name === 'Content') {
+      const link = page.locator('a[href*="/events/3"]').first()
+      await link.waitFor({ timeout: 5000 })
+      assert.equal(await link.getAttribute('target'), '_blank')
+      await page.getByRole('button', { name: 'Routes', exact: true }).click()
+      await page.getByText('/events/:id', { exact: true }).first().waitFor({ timeout: 3000 })
+    }
+    if (name === 'Goals') {
+      await page.getByRole('button', { name: 'Goal', exact: true }).click()
+      await page.getByRole('combobox', { name: /Evidence/ }).selectOption('Any click', { timeout: 5000 })
+      await page.getByLabel('Route or label').fill('city')
+      await page.getByText(/Matching occurrences in report · [1-9]/).waitFor({ timeout: 5000 })
+    }
     if (name === 'Sessions') {
       await page.locator('tbody button.mono').first().click({ timeout: 15000 })
       await page.waitForSelector('.event', { timeout: 15000 })
       await page.getByLabel('Close', { exact: true }).click()
+    }
+    if (name === 'Replays') {
+      const toggle = (label) => page.getByRole('button', { name: label, exact: true })
+      await toggle('Pause recording').click({ timeout: 6500 })
+      await toggle('Enable recording').click({ timeout: 6500 })
+      await toggle('Pause recording').waitFor({ timeout: 6500 })
     }
     if (name === 'Replays' && process.env.CHECK_PLAY) {
       await page.locator('tbody').getByText('Play').first().click({ timeout: 15000 })

@@ -14,6 +14,8 @@ Only the routes below belong on a monitored website. The site ID is a public rou
 | POST | `/wv/{site}/record` | Separate JSON or gzip recording packet |
 | POST | `/wv/{site}/forget` | JSON with current analytics token and/or replay session UUID for withdrawal |
 
+Page-only reporting accepts numeric performance samples on the original random page ID. Reuse that ID, timestamp, navigation type, route, page and policy version for subsequent readings. The ID is scoped to a single page load and independent of recording identifiers. Anonymous updates may not contain interaction events, browser or tab identifiers, parent links, sampling scores or active seconds.
+
 An example page-only request follows. Generate a new UUID per view and use the actual time in milliseconds and current policy version.
 
 ```json
@@ -108,7 +110,13 @@ The following site configuration starts with replay disabled.
 
 For same-origin delivery omit `collector` and `website_origin` or set them to empty strings. To use a subdomain add `"collector": "https://analytics.example.org"` to the policy. For central delivery substitute your shared HTTPS origin. Set `website_origin` only to override the default of `https://` plus the site's registered host. Direct installs are checked against this exact website origin including port. They do not accept a trusted forwarded IP from the browser. Preserve OPTIONS for JSON preflights.
 
+Replay packet format 2 adds bounded inert public copy on text nodes, select and option tags, and selection changes expressed as option node IDs and boolean flags. It does not carry raw option values. The server continues to accept and play version 1. See [public text and selections](operations.md#public-text-and-selections).
+
 A standalone recording packet includes the normal validated frames plus a segment containing the approved route, optional public page, view timestamp, tab and parent references, and sample score. Its token is a random short-lived replay session credential. Recording reads and deletion use the same endpoint for both modes. Standalone sessions have no corresponding traffic records. The seven-day expiry applies to both modes.
+
+The optional `numeric_pages` array lists reviewed patterns such as `["/events/:id"]` which must also be configured in `routes`. The single ID component must be a positive decimal integer of at most ten digits without leading zeroes. Page filters use the public path. Route filters retain the grouped template. A null route rate inherits the site default, and zero excludes replay. Set `replay` to pause or enable recording without changing analytics.
+
+The site policy field `respect_gpc` defaults to true for existing and new sites. It controls the browser signal and the server-side Sec-GPC header check. A visitor’s explicit per-site opt-out applies regardless of this field.
 
 Use inactive policies to retire sites while preserving historical access. New policy versions affect future uploads. An in-flight update under a stale version can be lost. The player reads the manifest that was active at capture.
 
@@ -123,7 +131,7 @@ Use inactive policies to retire sites while preserving historical access. New po
 }
 ```
 
-Dates are inclusive local calendar days. An empty report request defaults to seven days ending today. The dashboard initially selects seven complete days. Period 1 is the selection and 0 is the preceding equal-length period. A current-day comparison stops at the equivalent local time. A date with no receipts cannot establish that the collector was working. A missing timing is unknown.
+Dates are inclusive local calendar days. An empty report request defaults to seven days ending today. The dashboard initially selects seven days including today. Period 1 is the selection and 0 is the preceding equal-length period. A current-day comparison stops at the equivalent local time. A date with no receipts cannot establish that the collector was working. A missing timing is unknown.
 
 Filters select sessions with a matching view in the period, then include all their measured pages in that period. Combine exact matches on channel, source, campaign, domain, content, group, medium, term, landing, page, route, exit, original channel, browser, device, OS, language, viewport, geography, release, goal or action. Use `without` to exclude a channel, `slow` for a timing name and `recorded` for sessions having a snapshot. The report returns up to 100 values per dimension, 200 interaction groups and 150 common path groups. Headline counts are computed before those limits.
 
@@ -134,6 +142,8 @@ Filters select sessions with a matching view in the period, then include all the
 - Session source uses the entry view. First observed uses the retained browser's original source. Last non-direct selects one prior touch in the preceding 30 days. Attribution tables count matching occurrences. Confirmed outcome totals use confirmation dates and include unlinked events. Spend comparisons use touch dates, compatible currency and unique campaign matches.
 
 ### Goals and trusted outcomes
+
+Use `kind: "any-click"` to combine `click`, `outbound` and `download` events for one label. The report's `clicks` map totals these by label across all matching pages before the interaction table's 200-row limit. Impressions, mail and phone events stay separate.
 
 For an outbound goal send `{"name":"Ticket interest","kind":"outbound","label":"tickets","unit":"event","enabled":true,"engaged":true,"backfill":true}`. The first version can evaluate retained facts. Reusing a goal name creates a new effective version. A label of `*` matches any label of that kind.
 

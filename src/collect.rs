@@ -122,7 +122,14 @@ pub struct Batch {
     #[serde(default)]
     metrics: Vec<Metric>,
 }
-fn technology(a: &App, h: &HeaderMap, b: &Batch, ua: &str, p: &Policy) -> Value {
+fn technology(
+    peer: std::net::IpAddr,
+    a: &App,
+    h: &HeaderMap,
+    b: &Batch,
+    ua: &str,
+    p: &Policy,
+) -> Value {
     let (browser, major) = ["Edg/", "Firefox/", "Chrome/", "Version/"]
         .iter()
         .zip(["Edge", "Firefox", "Chrome", "Safari"])
@@ -148,18 +155,9 @@ fn technology(a: &App, h: &HeaderMap, b: &Batch, ua: &str, p: &Policy) -> Value 
     };
     let mut t = json!({"browser":browser,"major":major,"os":os,"device":device,"viewport":match b.width{0..=599=>"Small",600..=1023=>"Medium",_=>"Large"},"language":b.lang,"release":p.release});
     if p.collector.is_empty()
-        && a.proxy.is_some()
-        && let Some(db) = &a.geo
-        && let Some(ip) = h.get("x-wv-ip").and_then(|v| v.to_str().ok()?.parse().ok())
-        && let Ok(Some(city)) = db.lookup::<Value>(ip)
+        && let Some(geo) = &a.geo
     {
-        t["country"] = city["country"]["iso_code"].clone();
-        if city["location"]["accuracy_radius"].as_u64().unwrap_or(500) <= 100 {
-            t["region"] = city["subdivisions"][0]["names"]["en"].clone();
-            t["city"] = city["city"]["names"]["en"].clone()
-        } else {
-            t["city"] = json!("Uncertain")
-        }
+        geo.location(h, peer, a.proxy.is_some(), &mut t);
     }
     t
 }
@@ -180,6 +178,7 @@ pub async fn ingest(
     State(a): State<App>,
     Path(s): Path<String>,
     h: HeaderMap,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     Json(b): Json<Batch>,
 ) -> Result<StatusCode> {
     check(code(&s))?;
@@ -223,7 +222,6 @@ pub async fn ingest(
             b.tab.is_none()
                 && b.parent.is_none()
                 && b.events.is_empty()
-                && b.metrics.is_empty()
                 && b.active == 0
                 && b.score.is_none(),
         )?
@@ -292,7 +290,24 @@ pub async fn ingest(
         .bind(hash.clone().unwrap_or_else(|| b.id.to_string()))
         .execute(&mut *tx)
         .await?;
-    let prev:Option<(Option<String>,Option<Uuid>,DateTime<Utc>,i32)>=sqlx::query_as("select b.digest,v.visit,v.at,v.active from traffic.views v left join traffic.visits vs using(site,visit) left join core.browsers b using(site,browser) where site=$1 and id=$2").bind(&s).bind(b.id).fetch_optional(&mut *tx).await?;
+    let prev: Option<(
+        Option<String>,
+        Option<Uuid>,
+        DateTime<Utc>,
+        i32,
+        String,
+        String,
+        String,
+        i32,
+    )> = sqlx::query_as(
+        "select b.digest,v.visit,v.at,v.active,v.nav,v.route,v.page,v.version from traffic.views v
+     left join traffic.visits vs using(site,visit) left join core.browsers b using(site,browser)
+     where site=$1 and id=$2",
+    )
+    .bind(&s)
+    .bind(b.id)
+    .fetch_optional(&mut *tx)
+    .await?;
     let activity = b
         .events
         .iter()
@@ -304,8 +319,15 @@ pub async fn ingest(
         } else {
             at
         });
-    let visit = if let Some((owner, visit, time, _)) = prev {
-        check(owner == hash && time == at)?;
+    let visit = if let Some((owner, visit, time, _, nav, route, page, revision)) = prev {
+        check(
+            owner == hash
+                && time == at
+                && nav == b.nav
+                && route == b.route
+                && page == b.page.as_deref().unwrap_or(&b.route)
+                && revision == v,
+        )?;
         // A dynamically added replay module can join a view already submitted
         // by analytics. The first sample for a visit always wins.
         if let (Some(visit), Some(score)) = (visit, b.score) {
@@ -349,7 +371,7 @@ pub async fn ingest(
             && rate > 0
             && !b.page.as_ref().is_some_and(|x| p.denied(x));
         sqlx::query("insert into traffic.views(site,id,visit,at,tab,parent,route,page,nav,source,tech,active,version,eligible,selected) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)")
- .bind(&s).bind(b.id).bind(visit).bind(at).bind(b.tab).bind(b.parent).bind(&b.route).bind(b.page.as_ref().unwrap_or(&b.route)).bind(&b.nav).bind(b.source.classify(&p)?).bind(technology(&a,&h,&b,ua,&p)).bind(b.active).bind(v).bind(eligible).bind(eligible&&score.is_some_and(|x|x<i16::from(rate))).execute(&mut *tx).await?;
+ .bind(&s).bind(b.id).bind(visit).bind(at).bind(b.tab).bind(b.parent).bind(&b.route).bind(b.page.as_ref().unwrap_or(&b.route)).bind(&b.nav).bind(b.source.classify(&p)?).bind(technology(peer.ip(),&a,&h,&b,ua,&p)).bind(b.active).bind(v).bind(eligible).bind(eligible&&score.is_some_and(|x|x<i16::from(rate))).execute(&mut *tx).await?;
         visit
     };
     if let Some(id) = visit {

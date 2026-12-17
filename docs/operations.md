@@ -26,7 +26,7 @@ Both roles have full, installation-wide website access, including modifying site
 
 Login uses a ten-minute, browser-bound, single-use authorization request. The server exchanges the code with PKCE, checks Google's signature, audience, issuer, expiry, nonce and verified email, then issues an opaque seven-day HttpOnly cookie. Credentials and Google tokens never enter dashboard JavaScript. The signed-out page only displays the Google button. Denied or cancelled sign-ins return there. If login is unavailable, check the server startup log, Google redirect URI and invited address. Never log callback query parameters, cookies, authorization headers or tokens at the proxy.
 
-Reverse proxies need to forward the dashboard paths `/auth/google`, `/auth/google/callback` and `/api/v1/*` on the dashboard host. Keep them off monitored website origins. Use the configured public URL directly so the browser-bound cookie returns to the same host.
+For HTTPS deployments the Google authorization response is posted as a form to avoid putting one-time codes in proxy query logs. Allow POST on the callback. Reverse proxies need to forward the dashboard paths `/auth/google`, `/auth/google/callback` and `/api/v1/*` on the dashboard host. Keep them off monitored website origins. Use the configured public URL directly so the browser-bound cookie returns to the same host.
 
 ## Docker
 
@@ -85,7 +85,7 @@ Copy the code from Settings into the website head. Script selection changes what
 <script defer crossorigin="anonymous" referrerpolicy="no-referrer" data-site="events" src="/wv/worldview-rp.js"></script>
 ```
 
-- **Analytics only** uses the first line. It measures traffic and, with recognition enabled, interactions and performance. It never downloads rrweb.
+- **Analytics only** uses the first line. It measures traffic and real-user performance even in anonymous mode. Recognised sessions also support interaction and history reports. It never downloads rrweb.
 - **Replay only** uses the second line. It uploads only recording packets on selected routes. View them under **Replays → Replay-only sessions** as a signed-in user. The script uses a random site-scoped session token that rotates after 30 minutes of inactivity. It creates no analytics page view, persistent browser identity, acquisition evidence or goal. Local storage must be available.
 - **Both** uses both tags with the same site ID and collector origin. Both modules share policy, navigation, consent and page identity. Recognised sessions link replay to analytics. If recognition is disabled but replay is explicitly enabled, analytics counts anonymous views and replay stays separate. The recorder implementation `record.js` loads on demand. Never include it manually.
 
@@ -93,11 +93,36 @@ Existing sites using the old combined tracker need to add `worldview-rp.js` to k
 
 New sites start with only `/` approved, recognition and recording disabled. Approve public routes, marketing codes, control keys and release labels. Exact paths override `:id` patterns. Approve a full public path only if the actual content identifier is safe. Test real-time analytics or open a retained recording to verify installation. For missing data, check hostname, collector origin, proxy key, route, sample rate, consent, GPC and bot exclusions.
 
-Review permission and disclosure requirements for the audience before enabling either script. Load only the permitted tags after required consent. Call `window.WorldView?.off()` to disable both modules, `window.WorldView?.on()` to resume and `window.WorldView?.forget()` to request deletion using the current recognition and replay session tokens. Use forget before clearing storage or opting out. Verify delivery separately for formal requests. Without a persistent identity, previous replay-only sessions cannot be linked to the current session. GPC disables capture.
+Review permission and disclosure requirements for the audience before enabling either script. Load only the permitted tags after required consent. Call `window.WorldView?.off()` to disable both modules, `window.WorldView?.on()` to resume and `window.WorldView?.forget()` to request deletion using the current recognition and replay session tokens. Use forget before clearing storage or opting out. Verify delivery separately for formal requests. Without a persistent identity, previous replay-only sessions cannot be linked to the current session. Sites honour Global Privacy Control by default. Clearing **Honour Global Privacy Control** in Settings permits collection for that site even when GPC is sent. The explicit site opt-out still stops collection. Review permission and disclosure requirements before changing this setting.
+
+## Public pages and location
+
+For an approved route with one numeric placeholder, enable **Public numeric IDs** in Settings to preserve both the route and individual pages. For example, /events/312 can be opened from the page table and counted within /events/:id. Only opt in to public content IDs. Arbitrary labels, tokens, queries and fragments are excluded. Earlier grouped data stays grouped.
+
+For a same-origin deployment behind Cloudflare and Kamal Proxy, mount a local city MMDB and set WV_MMDB, WV_EDGE_PROXY to the immediate trusted proxy hostname and WV_CLOUDFLARE_RANGES to a file of [Cloudflare IP ranges](https://www.cloudflare.com/ips/) in CIDR notation, one per line. Leave forward_headers disabled so Kamal replaces X-Forwarded-For with the actual incoming peer. This mode uses no WV_PROXY_KEY. Require a trusted immediate proxy and an approved edge before using Cloudflare headers. Keep the app port private. Restart after changing the proxy address or the database. The alternative secret-authenticated X-WV-IP forwarding mode remains available.
+
+The lookup uses [DB-IP City Lite](https://db-ip.com/db/download/ip-to-city-lite) or compatible data locally. Keep provider files and ranges current and observe attribution requirements. Country can be available when finer estimates are missing or disagree. Interactive region and city tables require five recognised browsers or five anonymous views per group. Country estimates are visible even for a single view. No coordinates or client address are stored as analytics fields.
 
 ## Replay approval
 
+Use **Replays → Pause recording** or **Enable recording** to save the capture switch immediately. This requires the replay loader tag. Individual route percentages, exclusions and retained recordings are preserved. In-flight uploads under a superseded policy can be dropped. New page loads fetch the saved policy.
+
 Keep replay disabled until a private copy passes a seeded-secret and visual comparison. Review the public CSS, CSS class names and fixed text vocabulary for the site. Set these in Settings. Block entire sensitive or reflected-content subtrees with `data-wv-block`. Exclude the entire page if its structure, changes or pointer movements could disclose sensitive information. Only allow reviewed public pages. Login, admin and other sensitive path classes have built-in denials. Explicit denials take precedence. A blank rate inherits the domain default. A zero excludes the route.
+
+### Public text and selections
+
+Mark reviewed public regions with `data-wv-public`. The recorder freezes their initial static text before loading rrweb. New content on the next page load is captured automatically. Keep private components, account messages, search echoes and user-authored previews outside public regions or add `data-wv-block` to them. Only mark the entire body public after auditing all server-rendered text including errors and signed-in content. Do not opt in a region that can reflect query parameters or typed data. A body already edited before capture falls back to the reviewed vocabulary.
+
+```html
+<section data-wv-public>
+  <h2>Upcoming events</h2>
+  <select><option>All cities</option><option>Auckland</option></select>
+  <div data-wv-block>Private information</div>
+</section>
+<script type="application/json" data-wv-options>["All cities", "Auckland CBD", "North Shore"]</script>
+```
+
+Native dropdowns replay their labels and selected state. Use the optional fixed JSON list for labels that can appear later in dependent dropdowns. It must come from the site’s public catalogue. The underlying option values are discarded. The operating system’s expanded popup is outside the DOM. Later arbitrary text mutations remain masked. The words in Settings are fallback labels for unmarked or dynamic content. Changes apply to new recordings. Previously masked text cannot be recovered.
 
 The player reconstructs a restricted rrweb stream, including snapshots, DOM changes, classes, approved text, scroll, pointer movement, clicks and resizes. Unapproved text is replaced. Editable elements, arbitrary attributes, inline styles, images, media, source URLs and network activity are excluded. CSS comes from the versioned manifest. Unreviewed layouts can look sparse. Never put secrets in this manifest. It is public to visitors.
 

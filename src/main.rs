@@ -27,7 +27,8 @@ mod login;
 mod replay;
 mod report;
 use admin::*;
-type Geo = maxminddb::Reader<Vec<u8>>;
+mod geo;
+use geo::Geo;
 #[derive(Clone)]
 struct App {
     db: PgPool,
@@ -144,10 +145,7 @@ async fn main() -> anyhow::Result<()> {
         proxy.as_ref().is_none_or(|key| key.len() >= 32),
         "WV_PROXY_KEY must have at least 32 characters"
     );
-    anyhow::ensure!(
-        env::var("WV_MMDB").is_err() || proxy.is_some(),
-        "WV_MMDB requires WV_PROXY_KEY and a trusted IP header"
-    );
+    let geo = Geo::load(proxy.is_some()).await?;
     let db = pool(&url, 5, 8).await?;
     let reads = pool(&url, 3, 25).await?;
     sqlx::raw_sql(concat!(
@@ -181,11 +179,7 @@ async fn main() -> anyhow::Result<()> {
         demo,
         root,
         proxy,
-        geo: env::var("WV_MMDB")
-            .ok()
-            .map(Geo::open_readfile)
-            .transpose()?
-            .map(Arc::new),
+        geo,
         limits: Default::default(),
         slots: Arc::new(tokio::sync::Semaphore::new(2)),
     };
@@ -231,7 +225,12 @@ async fn main() -> anyhow::Result<()> {
             post(collect::forget).options(delivery::preflight),
         )
         .route("/auth/google", get(login::start))
-        .route("/auth/google/callback", get(login::callback))
+        .route(
+            "/auth/google/callback",
+            get(login::callback)
+                .post(login::callback)
+                .layer(DefaultBodyLimit::max(16384)),
+        )
         .route("/api/v1/me", get(login::me))
         .route("/api/v1/logout", post(login::logout))
         .route("/api/v1/users", get(login::users).post(login::invite))
@@ -302,18 +301,21 @@ async fn main() -> anyhow::Result<()> {
         .with_state(app);
     let socket = tokio::net::TcpListener::bind(&bind).await?;
     println!("World View listening on {bind}");
-    axum::serve(socket, router)
-        .with_graceful_shutdown(async {
-            #[cfg(unix)]
-            {
-                let mut term =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                        .expect("SIGTERM");
-                tokio::select! {_=tokio::signal::ctrl_c()=>(),_=term.recv()=>()}
-            }
-            #[cfg(not(unix))]
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    axum::serve(
+        socket,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        #[cfg(unix)]
+        {
+            let mut term =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .expect("SIGTERM");
+            tokio::select! {_=tokio::signal::ctrl_c()=>(),_=term.recv()=>()}
+        }
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await?;
     Ok(())
 }

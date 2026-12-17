@@ -136,3 +136,64 @@ test('one-button login, admin UI, invited user dashboard and logout', async (t) 
   await page.getByRole('button', { name: 'Sign out' }).click()
   await checkLogin()
 })
+
+test('Google form POST completes a bound login exactly once without callback URL parameters', async () => {
+  const { cookie, callback } = await begin('admin@example.test')
+  const url = new URL(callback)
+  const post = () =>
+    fetch(url.origin + url.pathname, {
+      method: 'POST',
+      headers: { cookie },
+      body: url.searchParams,
+      redirect: 'manual',
+    })
+  const result = await post()
+  assert.equal(result.status, 303)
+  assert.equal(result.headers.get('location'), '/')
+  assert.ok(result.headers.getSetCookie().some((v) => v.startsWith('wv_session=')))
+  assert.ok(!(await post()).headers.getSetCookie().some((v) => v.startsWith('wv_session=')))
+})
+
+test('fresh page-only site shows today on first load and updates on returning to the tab', async (t) => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const key = 'firstday'
+  const created = await api(await login('admin@example.test'), 'sites', 'POST', {
+    site: key,
+    zone: 'Pacific/Auckland',
+    policy: { host: '127.0.0.1', enabled: true, routes: { '/about': 0 } },
+  })
+  assert.equal(created.status, 200)
+  const send = async () => {
+    const response = await fetch(site + '/wv/' + key + '/collect', {
+      method: 'POST',
+      headers: { origin: site, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: crypto.randomUUID(),
+        at: Date.now(),
+        v: 1,
+        version: 1,
+        route: '/about',
+        nav: 'document',
+        lang: 'en',
+        width: 450,
+      }),
+    })
+    assert.equal(response.status, 204)
+  }
+  await send()
+  const page = await browser.newPage()
+  await signIn(page)
+  await page.locator('button.site').click()
+  await page.locator('button.option').filter({ hasText: key }).click()
+  await page.waitForSelector('.page-only strong', { timeout: 5000 })
+  assert.equal(await page.locator('.page-only strong').innerText(), '1')
+  assert.ok((await page.locator('body').innerText()).includes('Page-only collection is on'))
+  assert.ok((await page.locator('tbody').first().innerText()).includes('100%'))
+  await send()
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await page.waitForFunction(() => document.querySelector('.page-only strong')?.innerText === '2', null, {
+    timeout: 5000,
+  })
+  await page.screenshot({ path: 'dist/first-day.png' })
+})

@@ -78,6 +78,7 @@ test('real Turbo filter, rrweb redaction, seeking, permissions and deletion', as
   assert.deepEqual(errors, [])
   const batches = traffic.map((x) => JSON.parse(x)).filter((x) => x.route && x.route !== '/lab/private/')
   assert.equal(new Set(batches.map((b) => b.id)).size, 4)
+  assert.ok(batches.some((b) => b.nav === 'route' && b.metrics.some((m) => m.name === 'Route')))
   assert.equal(batches.flatMap((b) => b.events).filter((e) => e.kind === 'outbound').length, 1)
   assert.ok(records.length > 0)
   assert.equal(
@@ -227,5 +228,31 @@ test('desktop input masking, deployment boundary and forget', async (t) => {
   assert.equal((await forget).status(), 204)
   assert.equal((await read()).status, 404)
   await page.reload()
+  assert.equal(await page.evaluate(() => window.WorldView.view()), undefined)
+})
+
+test('Turbo filter path keeps one analytics view until a real or unapproved navigation', async (t) => {
+  const browser = await launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ userAgent: 'Mozilla/5.0 Chrome/135.0 Safari/537.36' })
+  const requests = []
+  page.on('request', (r) => {
+    if (r.url().endsWith('/collect')) requests.push(r.postDataJSON())
+  })
+  await page.goto(origin + '/lab/')
+  await page.waitForFunction(() => window.WorldView?.view())
+  const id = await page.evaluate(() => window.WorldView.view())
+  await page.evaluate(() => {
+    history.pushState({ wvFilter: true }, '', '/recent')
+    window.WorldView.track('click', 'city')
+  })
+  assert.equal(await page.evaluate(() => window.WorldView.view()), id)
+  await wait(500)
+  assert.equal(new Set(requests.map((x) => x.id)).size, 1)
+  assert.equal(
+    requests.flatMap((x) => x.events).filter((e) => e.kind === 'click' && e.label === 'city').length,
+    1,
+  )
+  await page.evaluate(() => history.pushState({ wvFilter: true }, '', '/admin/never'))
   assert.equal(await page.evaluate(() => window.WorldView.view()), undefined)
 })

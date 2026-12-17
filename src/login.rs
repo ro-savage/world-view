@@ -136,13 +136,15 @@ impl Login {
         }
     }
     fn cookie(&self, key: &str, value: &str, ttl: i32) -> axum::http::HeaderValue {
-        let secure = if self.prefix().is_empty() {
-            ""
-        } else {
-            "; Secure"
+        // Only the short-lived browser binding must accompany Google's
+        // cross-site POST. Keep the authenticated session SameSite=Lax.
+        let attributes = match (self.prefix(), key) {
+            ("", _) => "SameSite=Lax",
+            (_, "login") => "SameSite=None; Secure",
+            _ => "SameSite=Lax; Secure",
         };
         format!(
-            "{}wv_{key}={value}; HttpOnly; Path=/; SameSite=Lax; Max-Age={ttl}{secure}",
+            "{}wv_{key}={value}; HttpOnly; Path=/; {attributes}; Max-Age={ttl}",
             self.prefix()
         )
         .parse()
@@ -247,6 +249,11 @@ pub async fn start(State(a): State<App>) -> Result<Response> {
         ("code_challenge", &challenge),
         ("code_challenge_method", "S256"),
     ]);
+    // Keep single-use codes and state out of reverse-proxy query logs.
+    if login.origin.starts_with("https://") {
+        url.query_pairs_mut()
+            .append_pair("response_mode", "form_post");
+    }
     let mut response = Redirect::to(url.as_str()).into_response();
     response
         .headers_mut()
@@ -299,7 +306,7 @@ async fn finish(a: &App, login: &Login, h: &HeaderMap, query: Callback) -> Resul
 pub async fn callback(
     State(a): State<App>,
     h: HeaderMap,
-    Query(query): Query<Callback>,
+    axum::Form(query): axum::Form<Callback>,
 ) -> Response {
     let mut res = Redirect::to("/").into_response();
     if let Some(login) = &a.login {

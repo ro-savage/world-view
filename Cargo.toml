@@ -15,6 +15,7 @@ sha2="0.10"
 tower-http={version="0.6",features=["fs","compression-gzip","set-header","limit"]}
 reqwest={version="0.12",default-features=false,features=["json","rustls-tls"]}
 maxminddb="0.26"
+ipnetwork="0.21"
 flate2="1"
 anyhow="1"
 jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }

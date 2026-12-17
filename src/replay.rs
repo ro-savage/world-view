@@ -1,8 +1,9 @@
 use super::*;
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use std::io::Read;
-// No arbitrary event maps, strings, CSS, links, or attributes on the wire. Text and
-// classes are indices into the approved, versioned site manifest.
+// v1 uses dictionary text. v2 also permits bounded, inert public copy on
+// text nodes, and boolean select state. No HTML, URLs or DOM attributes
+// are interpreted from text. Keep existing tag indices stable for playback.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Node {
@@ -10,21 +11,37 @@ struct Node {
     tag: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    copy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selected: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    multiple: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     classes: Vec<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     children: Vec<Node>,
 }
 impl Node {
-    fn valid(&self, p: &Policy) -> bool {
+    fn valid(&self, p: &Policy, format: u8) -> bool {
         self.id > 0
-            && self.tag < 60
+            && self.tag < if format == 1 { 60 } else { 63 }
+            && self.copy.as_ref().is_none_or(|s| {
+                format == 2
+                    && self.tag == 2
+                    && self.text.is_none()
+                    && s.len() <= 64000
+                    && !s.chars().any(char::is_control)
+            })
+            && self.selected.is_none_or(|_| self.tag == 61)
+            && self.multiple.is_none_or(|_| self.tag == 60)
+            && (self.tag != 2 || self.children.is_empty())
             && self.text.is_none_or(|x| usize::from(x) < p.words.len())
             && self
                 .classes
                 .iter()
                 .all(|&i| usize::from(i) < p.classes.len())
-            && self.children.iter().all(|n| n.valid(p))
+            && self.children.iter().all(|n| n.valid(p, format))
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -62,6 +79,9 @@ enum Change {
         width: u16,
         height: u16,
     },
+    Selection {
+        options: Vec<(i32, bool)>,
+    },
     End,
 }
 #[derive(Deserialize, Serialize)]
@@ -93,7 +113,7 @@ pub struct Packet {
 }
 impl Packet {
     fn valid(&self, p: &Policy) -> bool {
-        if self.v != 1
+        if !matches!(self.v, 1 | 2)
             || self.frames.is_empty()
             || self.frames.len() > 1500
             || !(0..360).contains(&self.seq)
@@ -116,7 +136,7 @@ impl Packet {
                     ..
                 } => {
                     root.tag == 0
-                        && root.valid(p)
+                        && root.valid(p, self.v)
                         && *width > 0
                         && *height > 0
                         && *width <= 10000
@@ -125,13 +145,19 @@ impl Packet {
                 Change::Patch {
                     add, classes, text, ..
                 } => {
-                    add.iter().all(|(_, _, n)| n.valid(p))
+                    add.iter().all(|(_, _, n)| n.valid(p, self.v))
                         && classes
                             .iter()
                             .all(|(_, list)| list.iter().all(|&c| usize::from(c) < p.classes.len()))
                         && text
                             .iter()
                             .all(|(_, t)| t.is_none_or(|x| usize::from(x) < p.words.len()))
+                }
+                Change::Selection { options } => {
+                    self.v == 2
+                        && !options.is_empty()
+                        && options.len() <= 4096
+                        && options.iter().all(|(id, _)| *id > 0)
                 }
                 Change::End => i + 1 == self.frames.len(),
                 _ => true,
@@ -185,7 +211,7 @@ pub async fn upload(
         let at = DateTime::from_timestamp_millis(seg.at).ok_or(Error::Bad("Timestamp"))?;
         check(at < Utc::now() + Duration::minutes(1) && at > Utc::now() - Duration::minutes(35))?;
         let page = seg.page.as_ref().unwrap_or(&seg.route);
-        if seg.page.is_some() {
+        if seg.page.is_some() || p.numeric_pages.contains(&seg.route) {
             check(p.approved_page(&seg.route, page))?
         }
         if seg.score >= p.rate_for(&seg.route) || p.denied(page) {

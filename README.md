@@ -26,6 +26,10 @@ In **Settings → Installation**, select the delivery mode, save any policy chan
 
 **Upgrade note** · Existing installations using only `worldview.js` will collect analytics only after upgrading. Add the second tag and allow the new script through your proxy to continue recording. Keep your existing site policy and approved routes. Allow up to five minutes for cached scripts to expire or purge your own asset cache.
 
+## Private deployments
+
+Keep site-specific configuration, credentials and runbooks under the gitignored `deployments/<installation>/` directory. For a configured installation run `bin/deploy <installation>` from the project root. The launcher delegates to that installation’s private `deploy.sh`. Back up the directory privately. A fresh clone contains no deployment credentials.
+
 ## Run locally
 
 Use a recent stable Rust toolchain, Node 24 or newer, npm and PostgreSQL 18 with its server tools. The preview script also detects Postgres.app. Run from the repository root.
@@ -43,7 +47,7 @@ Stop the server with Ctrl+C. Stop the local cluster separately with `pg_ctl -D .
 
 ## Take a tour
 
-1. In **Overview**, select a metric to change the trend. Click a channel, then open **Content**, **Performance** or **Sessions** with the same filter. Scroll to coverage and metric definitions. The initial view uses seven complete days in the site's timezone.
+1. In **Overview**, select a metric to change the trend. Click a channel, then open **Content**, **Performance** or **Sessions** with the same filter. Scroll to coverage and metric definitions. The initial view uses seven days including today in the site's timezone.
 2. Open a session and inspect its browser's retained timeline. Look for separate tabs, acquisition at first observation and on subsequent visits, ordered actions, goals and browser timings.
 3. Reset filters. In **Goals**, select *Event discovery* to run the ordered list → city → detail → ticket funnel. Open **Google Ads** to see campaign spend by touch date. **SEO & GEO** keeps Google generative results within overall search.
 4. In **Replays**, play the mobile example. Seek from the filtered list back to eight cards. Create another by opening the [local Turbo site](http://127.0.0.1:7340/lab/), selecting Auckland, opening an event and closing the tab. Refresh Replays with today included. The [second test origin](http://localhost:7340/lab/other/) uses a different site ID with replay disabled.

@@ -11,10 +11,20 @@ function open(data: any) {
   const attrs = (indices: number[] = []) => ({ class: indices.map((i) => m.classes[i]).join(' ') })
   function node(n: any): any {
     if (n.tag === 1) return { type: 1, id: n.id, name: 'html', publicId: '', systemId: '' }
-    if (n.tag === 2) return { type: 3, id: n.id, textContent: m.words[n.text] ?? '•••' }
+    if (n.tag === 2) return { type: 3, id: n.id, textContent: n.copy ?? m.words[n.text] ?? '•••' }
     const childNodes = (n.children || []).map(node)
     if (n.tag === 0) return { type: 0, id: n.id, childNodes }
-    return { type: 2, id: n.id, childNodes, tagName: tags[n.tag] || 'div', attributes: attrs(n.classes) }
+    return {
+      type: 2,
+      id: n.id,
+      childNodes,
+      tagName: tags[n.tag] || 'div',
+      attributes: {
+        ...attrs(n.classes),
+        ...(n.selected ? { selected: '' } : {}),
+        ...(n.multiple ? { multiple: '' } : {}),
+      },
+    }
   }
   const offset = frames[0].ms
   let width = 0,
@@ -49,6 +59,17 @@ function open(data: any) {
           removes: c.remove.map(([parentId, id]: any) => ({ parentId, id })),
           texts: c.text.map(([id, t]: any) => ({ id, value: m.words[t] ?? '•••' })),
           attributes: c.classes.map(([id, cls]: any) => ({ id, attributes: attrs(cls) })),
+        })
+        break
+      case 'Selection':
+        inc(0, {
+          adds: [],
+          removes: [],
+          texts: [],
+          attributes: c.options.map(([id, chosen]: [number, boolean]) => ({
+            id,
+            attributes: { selected: chosen ? '' : null },
+          })),
         })
         break
       case 'End':

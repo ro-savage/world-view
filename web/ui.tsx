@@ -12,6 +12,7 @@ import {
   Globe2,
   Sparkles,
   FileText,
+  ExternalLink,
   Monitor,
   Smartphone,
   Tablet,
@@ -54,23 +55,36 @@ export const stamp = (date: string, z: string) =>
         minute: '2-digit',
       })
     : '—'
-export function useData<T = any>(load: () => Promise<T>, deps: any[]) {
+export function useData<T = any>(load: () => Promise<T>, deps: any[], refreshMs = 0) {
   const [state, set] = useState<{ data?: T; error?: string; busy: boolean }>({ busy: true })
   useEffect(() => {
-    let active = true
-    set({ busy: true })
-    load().then(
-      (data) => {
+    let active = true,
+      running = false
+    async function update() {
+      if (running) return
+      running = true
+      try {
+        const data = await load()
         if (active) set({ data, busy: false })
-      },
-      (e) => {
+      } catch (e: any) {
         if (active) set({ error: e.message, busy: false })
-      },
-    )
+      } finally {
+        running = false
+      }
+    }
+    set({ busy: true })
+    void update()
+    const refresh = () => {
+      if (!document.hidden) void update()
+    }
+    const timer = refreshMs ? window.setInterval(refresh, refreshMs) : undefined
+    if (refreshMs) document.addEventListener('visibilitychange', refresh)
     return () => {
       active = false
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
     }
-  }, deps)
+  }, [...deps, refreshMs])
   return state
 }
 export function Panel({
@@ -306,6 +320,32 @@ export function breakdown(c: Ctx, d: string): Row[] {
   return (c.report.breakdown || []).filter((b: Row) => b.dimension === d)
 }
 export const totals = (r: Row, k = 1) => r.summary?.find((s: Row) => s.period === k) || {}
+const regions = new Intl.DisplayNames(['en'], { type: 'region' })
+export function locationLabel(code?: string) {
+  return code && /^[A-Z]{2}$/.test(code) ? regions.of(code) || code : code || 'Unknown'
+}
+export function PageLabel({ ctx: c, path }: { ctx: Ctx; path: string }) {
+  const link = /^\/(?!\/)[a-zA-Z0-9/_-]*$/.test(path) && !path.split('/').some((x) => x === '..' || x === '.')
+  return (
+    <span className="inline">
+      {path}
+      {link && (
+        <a
+          className="visit-page"
+          href={'https://' + c.site.host + path}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={'Open ' + path}
+          title={'Open ' + path}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+        >
+          <ExternalLink />
+        </a>
+      )}
+    </span>
+  )
+}
 export function Rank({
   ctx: c,
   title,
@@ -319,7 +359,8 @@ export function Rank({
 }) {
   const [dim, set] = useState(options[0])
   const items = breakdown(c, dim)
-  const count = ['page', 'route'].includes(dim) ? 'views' : 'sessions'
+  const simple = compact || !totals(c.report).sessions
+  const count = !totals(c.report).sessions || ['page', 'route'].includes(dim) ? 'views' : 'sessions'
   items.sort((a, b) => b[count] - a[count])
   const max = items[0]?.[count] || 1
   return (
@@ -330,7 +371,7 @@ export function Rank({
       <Table
         limit={compact ? 6 : 15}
         cols={
-          compact
+          simple
             ? [dim, count, 'Share']
             : [dim, 'Sessions', 'Browsers', 'Views', 'Returning', 'Active / view', 'With goal']
         }
@@ -338,9 +379,15 @@ export function Rank({
         rows={items.map((x, i) => [
           <span className="bar" style={{ backgroundSize: (100 * x[count]) / max + '% 100%' }}>
             <SymbolIcon label={x.label} i={i} />
-            {x.label}
+            {['page', 'landing', 'exit'].includes(dim) ? (
+              <PageLabel ctx={c} path={x.label} />
+            ) : dim === 'country' ? (
+              locationLabel(x.label)
+            ) : (
+              x.label
+            )}
           </span>,
-          ...(compact
+          ...(simple
             ? [n(x[count]), pct(x[count], totals(c.report)[count])]
             : [
                 n(x.sessions),

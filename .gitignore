@@ -7,3 +7,6 @@ dist/
 .env*
 .local/
 *.mmdb
+
+# Private per-installation Kamal configuration and credentials
+/deployments/

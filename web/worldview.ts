@@ -13,7 +13,7 @@ install({
     let observer: IntersectionObserver | undefined,
       stopped = false,
       active = 0,
-      last = now()
+      last = document.hidden ? undefined : now()
     const seen = new Set<string>(),
       forms = new WeakSet<Element>()
     function source(initial: boolean) {
@@ -51,18 +51,31 @@ install({
       events,
       metrics,
     }
+    // A view has one anonymous retry key, separate from replay. Never
+    // reuse it across navigations or add a browser, tab or session key.
+    const identity = view.token
+      ? view
+      : { ...view, id: uuid(), tab: undefined, parent: undefined, score: undefined }
     let changed = true
     function flush() {
       if (stopped || !changed) return
-      const identity = view.token
-        ? view
-        : { ...view, id: uuid(), tab: undefined, parent: undefined, score: undefined }
       send('collect', { ...identity, ...current, active: Math.floor(active / 1000) })
       events.length = 0
       metrics.length = 0
       changed = false
     }
-    flush()
+    function countActive() {
+      if (!view.token || last === undefined) return
+      const time = now()
+      const delta = time - last
+      last = time
+      // Keep the heartbeat's idle cutoff and only send new whole seconds.
+      if (delta > 0 && delta <= 15000) {
+        const before = Math.floor(active / 1000)
+        active += delta
+        if (Math.floor(active / 1000) > before) changed = true
+      }
+    }
     const api = {
       track: action,
       link: () => {
@@ -70,23 +83,16 @@ install({
         flush()
       },
       flush: () => {
-        if (!view.token) return
-        const time = now()
-        if (time - last <= 15000) {
-          active += time - last
-          changed = true
-          flush()
-        }
-        last = time
+        countActive()
+        flush()
       },
       stop: (drop: boolean) => {
         controller.abort()
         observer?.disconnect()
-        if (!drop) flush()
+        if (!drop) api.flush()
         stopped = true
       },
     }
-    if (!view.token) return api
     function action(kind: string, label: string) {
       if (!view.token || stopped) return
       if (
@@ -104,12 +110,22 @@ install({
     if (nav === 'document') {
       const seq: Record<string, number> = {}
       const vital = ({ name, value }: { name: string; value: number }) => {
-        if (stopped || value < 0) return
-        current.metrics.push({ name, value, seq: (seq[name] = (seq[name] || 0) + 1) })
+        if (stopped || !Number.isFinite(value) || value < 0) return
+        const prior = metrics.findIndex((m) => m.name === name)
+        if (prior >= 0) metrics.splice(prior, 1)
+        metrics.push({ name, value, seq: (seq[name] = (seq[name] || 0) + 1) })
         changed = true
-        setTimeout(flush, 250)
+        if (document.hidden) queueMicrotask(flush)
+        else setTimeout(flush, 250)
       }
-      for (const fn of [onTTFB, onFCP, onLCP, onCLS, onINP]) fn(vital)
+      for (const fn of [onTTFB, onFCP, onLCP, onCLS, onINP]) {
+        // Turbo can end a view without the document becoming hidden.
+        try {
+          fn(vital, { reportAllChanges: true })
+        } catch {
+          /* unsupported observer */
+        }
+      }
       const load = () =>
         setTimeout(() => {
           const n = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming
@@ -121,6 +137,8 @@ install({
       current.metrics.push({ name: 'Route', value: elapsed, seq: 1 })
       changed = true
     }
+    flush()
+    if (!view.token) return api
     if ('IntersectionObserver' in window) {
       observer = new IntersectionObserver(
         (items) => {
@@ -190,8 +208,10 @@ install({
     addEventListener(
       'visibilitychange',
       () => {
-        last = now()
-        if (document.hidden) flush()
+        if (document.hidden) {
+          api.flush()
+          last = undefined
+        } else last = now()
       },
       { signal },
     )

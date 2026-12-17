@@ -4,6 +4,7 @@ export type Policy = {
   website_origin?: string
   enabled: boolean
   recognize: boolean
+  respect_gpc: boolean
   replay: boolean
   rate: number
   routes: Record<string, number | null>
@@ -12,6 +13,7 @@ export type Policy = {
   domains: string[]
   ignore: string[]
   pages: string[]
+  numeric_pages?: string[]
   classes: string[]
   words: string[]
   css: string
@@ -28,6 +30,9 @@ export function match(p: Policy, path: string) {
   )
   const route = candidates.sort((a, b) => a.split(':id').length - b.split(':id').length)[0]
   if (!route) return
+  const numeric = p.numeric_pages?.includes(route)
+  if (numeric && !route.split('/').every((part, i) => part !== ':id' || /^[1-9][0-9]{0,9}$/.test(parts[i])))
+    return
   const denied =
     parts.some((x) =>
       /^(login|admin|account|payment|checkout|private|signin|sign-in|password|subscribe)$/i.test(x),
@@ -43,12 +48,12 @@ export function match(p: Policy, path: string) {
     )
   return {
     route,
-    page: p.pages.includes(path) ? path : undefined,
+    page: numeric || p.pages.includes(path) ? path : undefined,
     rate: p.enabled && p.replay && !denied ? (p.routes[route] ?? p.rate) : 0,
   }
 }
 export const tags =
-  'document doctype text html head body div main header footer nav section article aside span h1 h2 h3 h4 h5 h6 p a button ul ol li small strong em br hr table thead tbody tr th td label form fieldset legend b i time figure figcaption details summary code pre blockquote dl dt dd address sup sub mark input'.split(
+  'document doctype text html head body div main header footer nav section article aside span h1 h2 h3 h4 h5 h6 p a button ul ol li small strong em br hr table thead tbody tr th td label form fieldset legend b i time figure figcaption details summary code pre blockquote dl dt dd address sup sub mark input select option optgroup'.split(
     ' ',
   )
 export type Context = {
@@ -58,6 +63,8 @@ export type Context = {
   url: string
   policy: Policy
   segment?: { route: string; page?: string; tab?: string; parent?: string; at: number; score: number }
+  publicCopy: WeakMap<Node, string>
+  optionLabels: Set<string>
   valid: () => boolean
 }
 declare global {

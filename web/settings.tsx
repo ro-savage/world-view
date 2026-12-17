@@ -57,13 +57,44 @@ export function Settings({ ctx: c }: { ctx: Ctx }) {
             </label>
           </div>
           <div className="tools">
-            {(['enabled', 'recognize', 'replay', 'turbo'] as const).map((k, i) => (
+            {(['enabled', 'recognize', 'replay', 'turbo', 'respect_gpc'] as const).map((k, i) => (
               <label className="toggle" key={k}>
                 <input type="checkbox" checked={p[k]} onChange={(e) => edit({ [k]: e.target.checked })} />
-                {['Collection', '90-day recognition', 'Record replay', 'Turbo navigation'][i]}
+                {
+                  [
+                    'Collection',
+                    '90-day recognition',
+                    'Record replay',
+                    'Turbo navigation',
+                    'Honour Global Privacy Control',
+                  ][i]
+                }
               </label>
             ))}
           </div>
+          <h3>Public numeric IDs</h3>
+          <p>
+            Keep individual page paths alongside their route totals. Only select routes with public numeric
+            content IDs.
+          </p>
+          {Object.keys(p.routes)
+            .filter((r) => r.split('/').filter((part) => part === ':id').length === 1)
+            .map((r) => (
+              <label className="inline" key={r}>
+                <input
+                  type="checkbox"
+                  checked={p.numeric_pages?.includes(r) ?? false}
+                  onChange={(e) =>
+                    edit({
+                      numeric_pages: e.target.checked
+                        ? [...(p.numeric_pages || []), r]
+                        : p.numeric_pages?.filter((key) => key !== r),
+                    })
+                  }
+                />
+                {r}
+              </label>
+            ))}
           <h3>Reviewed routes</h3>
           <p>
             Use :id for a public path segment. Unknown routes are skipped. Denials take priority over
@@ -89,7 +120,7 @@ export function Settings({ ctx: c }: { ctx: Ctx }) {
                 onClick={() => {
                   const routes = { ...p.routes }
                   delete routes[key]
-                  edit({ routes })
+                  edit({ routes, numeric_pages: p.numeric_pages?.filter((r) => r !== key) })
                 }}
               >
                 <Trash2 />
@@ -117,7 +148,9 @@ export function Settings({ ctx: c }: { ctx: Ctx }) {
             <input value={path} onChange={(e) => preview(e.target.value)} />
           </label>
           <code>
-            {result && p.enabled ? result.route + ' · ' + result.rate + '% replay' : 'No collection'}
+            {result && p.enabled
+              ? (result.page || result.route) + ' · ' + result.rate + '% replay'
+              : 'No collection'}
           </code>
           <details>
             <summary>Approved data & replay appearance</summary>

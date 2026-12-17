@@ -251,3 +251,50 @@ test('site-restricted portfolio, unauthorised dashboard and forbidden configurat
   await request('/api/v1/' + name + '/sessions', {}, 403, 'POST', key)
   await request('/api/v1/sites', undefined, 403, 'GET', 'none')
 })
+
+test('anonymous timings update a single immutable view and cannot carry interactions', async () => {
+  const name = site + 'perf'
+  await fixture(name)
+  const b = view({ id: uuid(), token: undefined, tab: undefined, score: undefined })
+  const timing = (seq, value) => ({ ...b, metrics: [{ name: 'LCP', seq, value }] })
+  await send(b, name)
+  await send(timing(2, 375), name)
+  await send(timing(1, 100), name)
+  await send(timing(2, 375), name)
+  await send({ ...b, nav: 'route', metrics: [{ name: 'Route', seq: 1, value: 5 }] }, name, 400)
+  await send({ ...b, events: [{ id: uuid(), kind: 'click', label: 'cta', at: b.at }] }, name, 400)
+  const r = await request('/api/v1/' + name + '/report', {})
+  assert.equal(summary(r).views, 1)
+  assert.equal(summary(r).sessions, 0)
+  const lcp = r.performance.find((x) => x.metric === 'LCP' && x.dimension === 'total')
+  assert.deepEqual([lcp.samples, lcp.p75], [1, 375])
+})
+
+test('Any click combines retained clicks, outbound links and downloads for just one label', async () => {
+  const name = site + 'clicks'
+  await fixture(name)
+  const call = (path, data) => request('/api/v1/' + name + '/' + path, data)
+  const events = ['click', 'outbound', 'download', 'impression', 'click'].map((kind, i) => ({
+    id: uuid(),
+    kind,
+    label: i === 4 ? 'newsletter' : 'cta',
+    at: stamp + i,
+  }))
+  await send(view({ events }), name)
+  for (const kind of ['any-click', 'click'])
+    await call('goals', {
+      name: kind,
+      kind,
+      label: 'cta',
+      unit: 'event',
+      enabled: true,
+      engaged: true,
+      backfill: true,
+    })
+  const report = await call('report', {})
+  assert.equal(report.goals.find((g) => g.name === 'any-click')?.conversions, 3)
+  assert.equal(report.goals.find((g) => g.name === 'click').conversions, 1)
+  assert.equal(report.clicks.cta, 3)
+  assert.equal(report.clicks.newsletter, 1)
+  assert.equal(summary(await call('report', { filters: { goal: 'any-click' } })).sessions, 1)
+})

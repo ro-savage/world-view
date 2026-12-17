@@ -28,8 +28,9 @@ const metrics = [
   ['converting', 'Sessions with goals'],
 ]
 function Trend({ ctx: c }: { ctx: Ctx }) {
+  const pageOnly = !totals(c.report).sessions
   const r = c.report,
-    [metric, setMetric] = useState('browsers'),
+    [metric, setMetric] = useState(pageOnly ? 'views' : 'browsers'),
     [focus, setFocus] = useState<number>()
   const current = totals(r),
     previous = totals(r, 0)
@@ -75,17 +76,30 @@ function Trend({ ctx: c }: { ctx: Ctx }) {
   const notes = (c.settings.data.saved || []).filter((s: Row) => s.kind === 'note')
   return (
     <Panel cls="trend">
-      <div className="kpis">
-        {metrics.map(([k, title]) => (
-          <button key={k} className={metric === k ? 'selected' : ''} onClick={() => setMetric(k)}>
-            <span>{title}</span>
-            <div>
-              <strong>{n(current[k])}</strong>
-              <Change cur={current[k]} prev={previous[k]} />
-            </div>
+      {pageOnly ? (
+        <header className="page-only">
+          <div>
+            <span>Page views</span>
+            <strong>{n(current.views)}</strong>
+            <Change cur={current.views} prev={previous.views} />
+          </div>
+          <button className="bare" onClick={() => c.go('Real time')}>
+            See live activity <ArrowRight />
           </button>
-        ))}
-      </div>
+        </header>
+      ) : (
+        <div className="kpis">
+          {metrics.map(([k, title]) => (
+            <button key={k} className={metric === k ? 'selected' : ''} onClick={() => setMetric(k)}>
+              <span>{title}</span>
+              <div>
+                <strong>{n(current[k])}</strong>
+                <Change cur={current[k]} prev={previous[k]} />
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
       <div className="legend">
         <span>
           <i />
@@ -254,7 +268,16 @@ export function Overview({ ctx: c }: { ctx: Ctx }) {
     s = totals(r)
   return (
     <>
-      <Trend ctx={c} />
+      <Trend ctx={c} key={s.sessions ? 'visits' : 'views'} />
+      {!s.sessions && (
+        <div className="meta">
+          <ChartNoAxesCombined />{' '}
+          {c.settings.policy.recognize
+            ? 'All views in this selection are unrecognised.'
+            : 'Page-only collection is on. Browser recognition is off, so sessions and visitor histories are unavailable.'}{' '}
+          Updated {stamp(r.now, c.site.zone)}
+        </div>
+      )}
       <div className="grid">
         <Rank
           ctx={c}
@@ -264,35 +287,49 @@ export function Overview({ ctx: c }: { ctx: Ctx }) {
         />
         <Rank ctx={c} title="Top pages" options={['page', 'landing', 'exit', 'route']} compact />
       </div>
-      <Tiles
-        items={[
-          ['Views / session', s.sessions ? n((s.views - s.anonymous) / s.sessions, 2) : '—'],
-          ['Bounce rate', pct(s.bounces, s.sessions)],
-          ['Visit duration', sec(s.duration)],
-          ['Active per view', sec(s.active)],
-        ]}
-      />
-      <Audience ctx={c} />
-      <div className="grid">
-        <Rank ctx={c} title="Locations" options={['country', 'region', 'city']} compact />
-        <Panel
-          title="Goal activity"
-          tools={
-            <button className="bare" onClick={() => c.go('Goals')}>
-              View goals <ArrowRight />
-            </button>
-          }
-        >
-          <Table
-            cols={['Goal', 'Sessions', 'Rate']}
-            rows={(r.goals || []).map((g: Row) => [g.name, n(g.sessions), pct(g.sessions, s.sessions)])}
+      {!s.sessions ? (
+        <div className="grid">
+          <Rank
+            ctx={c}
+            title="Devices"
+            options={['device', 'browser', 'os', 'language', 'viewport']}
+            compact
           />
-        </Panel>
-      </div>
-      <div className="meta">
-        <ChartNoAxesCombined /> {n(s.anonymous)} unrecognised views · {pct(s.views - s.anonymous, s.views)}{' '}
-        recognition coverage · Updated {stamp(r.now, c.site.zone)}
-      </div>
+          <Rank ctx={c} title="Estimated locations" options={['country', 'region', 'city']} compact />
+        </div>
+      ) : (
+        <>
+          <Tiles
+            items={[
+              ['Views / session', s.sessions ? n((s.views - s.anonymous) / s.sessions, 2) : '—'],
+              ['Bounce rate', pct(s.bounces, s.sessions)],
+              ['Visit duration', sec(s.duration)],
+              ['Active per view', sec(s.active)],
+            ]}
+          />
+          <Audience ctx={c} />
+          <div className="grid">
+            <Rank ctx={c} title="Locations" options={['country', 'region', 'city']} compact />
+            <Panel
+              title="Goal activity"
+              tools={
+                <button className="bare" onClick={() => c.go('Goals')}>
+                  View goals <ArrowRight />
+                </button>
+              }
+            >
+              <Table
+                cols={['Goal', 'Sessions', 'Rate']}
+                rows={(r.goals || []).map((g: Row) => [g.name, n(g.sessions), pct(g.sessions, s.sessions)])}
+              />
+            </Panel>
+          </div>
+          <div className="meta">
+            <ChartNoAxesCombined /> {n(s.anonymous)} unrecognised views ·{' '}
+            {pct(s.views - s.anonymous, s.views)} recognition coverage · Updated {stamp(r.now, c.site.zone)}
+          </div>
+        </>
+      )}
     </>
   )
 }

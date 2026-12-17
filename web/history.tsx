@@ -7,6 +7,8 @@ import {
   Table,
   State,
   Device,
+  PageLabel,
+  locationLabel,
   useData,
   stamp,
   n,
@@ -14,7 +16,71 @@ import {
   timing,
   Tiles,
 } from './ui'
-import { ArrowLeft, ArrowRight, Play, Pause, Trash2, MonitorPlay, ChevronRight } from 'lucide-react'
+import {
+  ArrowLeft,
+  ArrowRight,
+  Play,
+  Pause,
+  Trash2,
+  MonitorPlay,
+  ChevronRight,
+  Settings2,
+} from 'lucide-react'
+function ReplayControl({ ctx: c }: { ctx: Ctx }) {
+  const [pending, setPending] = useState(false)
+  const { policy, version } = c.settings
+  const rates = Object.values(policy.routes).map((x) => Number(x ?? policy.rate))
+  const active = rates.filter((n) => n > 0).length
+  const enabled = policy.replay
+  async function toggle() {
+    setPending(true)
+    try {
+      await c.api('settings', { version, policy: { ...policy, replay: !enabled } }, 'PUT')
+      c.reload()
+      c.alert(
+        enabled
+          ? 'Recording paused. Existing replays are retained.'
+          : 'Recording enabled for eligible page loads.',
+      )
+    } catch (e: any) {
+      c.alert(e.message)
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <Panel
+      title={
+        <span className="inline">
+          <MonitorPlay /> Session recording
+          <span className={'badge ' + (enabled && policy.enabled && active ? 'good' : '')}>
+            {!policy.enabled ? 'Collection off' : !enabled ? 'Paused' : active ? 'On' : 'No sampled pages'}
+          </span>
+        </span>
+      }
+      tools={
+        <div className="tools">
+          <button onClick={() => c.go('Settings')}>
+            <Settings2 /> Routes & sampling
+          </button>
+          <button
+            disabled={pending || (!enabled && (!policy.enabled || !active))}
+            className={enabled ? '' : 'primary'}
+            onClick={toggle}
+          >
+            {enabled ? <Pause /> : <Play />}
+            {enabled ? 'Pause recording' : 'Enable recording'}
+          </button>
+        </div>
+      }
+    >
+      <footer>
+        Default sample {policy.rate}% · Changes apply to new page loads. Pausing blocks further uploads and
+        keeps existing recordings until their seven-day expiry.
+      </footer>
+    </Panel>
+  )
+}
 export function Sessions({ ctx: c, only = false }: { ctx: Ctx; only?: boolean }) {
   const [offset, set] = useState(0)
   const { data, error, busy } = useData<Row[]>(
@@ -30,6 +96,7 @@ export function Sessions({ ctx: c, only = false }: { ctx: Ctx; only?: boolean })
     s = c.report.summary?.find((x: Row) => x.period === 1) || {}
   return (
     <>
+      {only && ['owner', 'admin'].includes(c.site.role) && <ReplayControl ctx={c} />}
       {only && s.eligible > 0 && (
         <Tiles
           items={[
@@ -174,7 +241,10 @@ export function History({ ctx: c, id, close }: { ctx: Ctx; id: string; close: ()
                   <small>Tab {p.tab.slice(0, 4)}</small>
                 </div>
                 <div>
-                  <b>{p.page}</b> · {sec(p.active)} active{' '}
+                  <b>
+                    <PageLabel ctx={c} path={p.page} />
+                  </b>{' '}
+                  · {sec(p.active)} active{' '}
                   <small>
                     {p.nav} · {p.tech.release}
                   </small>
@@ -417,18 +487,17 @@ function Segment({
   )
 }
 export function Live({ ctx: c }: { ctx: Ctx }) {
-  const [tick, set] = useState(0)
-  useEffect(() => {
-    const t = setInterval(() => set((x) => x + 1), 10000)
-    return () => clearInterval(t)
-  }, [])
-  const { data, error, busy } = useData<Row>(() => c.api('live'), [tick])
+  const { data, error, busy } = useData<Row>(() => c.api('live'), [c.site.site], 10000)
   const recent = data?.last && Date.parse(data.now) - Date.parse(data.last) < 300000
   return data ? (
     <>
       <Tiles
         items={[
-          ['Active sessions', recent ? n(data.sessions) : '—', 'Last five minutes'],
+          [
+            'Active sessions',
+            !c.settings.policy.recognize && !data.sessions ? 'Off' : recent ? n(data.sessions) : '—',
+            !c.settings.policy.recognize ? 'Page-only collection' : 'Last five minutes',
+          ],
           ['Page views', recent ? n(data.views) : '—', 'Last five minutes'],
           [
             'Last receipt',
@@ -442,10 +511,10 @@ export function Live({ ctx: c }: { ctx: Ctx }) {
           cols={['Time', 'Page', 'Source', 'Device', 'Country', 'Goals']}
           rows={(data.recent || []).map((r: Row) => [
             stamp(r.at, c.site.zone),
-            r.page,
+            <PageLabel ctx={c} path={r.page} />,
             r.source.channel,
             <Device tech={r.tech} />,
-            r.tech.country,
+            locationLabel(r.tech.country),
             r.goals?.join(', '),
           ])}
           onClick={(i) => {
@@ -485,7 +554,7 @@ function Standalone({ ctx: c }: { ctx: Ctx }) {
           cols={['Started', 'First recorded page', 'Segments', 'Duration', 'Size', 'Status', 'Replay']}
           rows={data.map((x) => [
             stamp(x.at, c.site.zone),
-            x.page,
+            <PageLabel ctx={c} path={x.page} />,
             n(x.segments),
             sec(x.duration / 1000),
             n(x.bytes / 1024, 1) + ' KB',

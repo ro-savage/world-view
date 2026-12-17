@@ -74,9 +74,13 @@ create or replace view reporting.facts as
  select site,id view_id,at,'page'::text kind,route label,null::bigint amount,null::text currency from traffic.views
  union all select site,view_id,at,kind,label,null,null from traffic.events
  union all select site,view_id,at,'confirmed',label,amount,currency from goals.outcomes;
+create or replace function reporting.is_click(text) returns boolean language sql immutable parallel safe as $$
+ select $1 in ('click','outbound','download')
+$$;
 create or replace view reporting.hits as
  select f.*,r.name,r.version rule,r.unit,r.engaged from reporting.facts f join goals.rules r
- on f.site=r.site and r.kind=f.kind and (r.label=f.label or r.label='*') and r.enabled and f.at>=r.effective
+ on f.site=r.site and (r.kind=f.kind or (r.kind='any-click' and reporting.is_click(f.kind)))
+ and (r.label=f.label or r.label='*') and r.enabled and f.at>=r.effective
  where not exists(select from goals.rules newer where newer.site=r.site and newer.name=r.name and newer.version>r.version and newer.effective<=f.at);
 create or replace function reporting.depth(labels text[],times timestamptz[],steps text[],minutes float8) returns int language plpgsql immutable as $$
 declare n int=0; origin timestamptz; prev timestamptz;

@@ -7,6 +7,8 @@ pub struct Policy {
     pub website_origin: String,
     pub enabled: bool,
     pub recognize: bool,
+    #[serde(default = "gpc_default")]
+    pub respect_gpc: bool,
     pub replay: bool,
     pub rate: u8,
     pub routes: HashMap<String, Option<u8>>,
@@ -15,11 +17,15 @@ pub struct Policy {
     pub domains: Vec<String>,
     pub ignore: Vec<String>,
     pub pages: Vec<String>,
+    pub numeric_pages: Vec<String>,
     pub classes: Vec<String>,
     pub words: Vec<String>,
     pub css: String,
     pub release: String,
     pub turbo: bool,
+}
+fn gpc_default() -> bool {
+    true
 }
 impl Policy {
     fn validate(&self) -> Result<()> {
@@ -41,6 +47,10 @@ impl Policy {
                     .iter()
                     .chain(&self.ignore)
                     .all(|s| s.split('.').all(code))
+                && self.numeric_pages.iter().all(|pattern| {
+                    self.routes.contains_key(pattern)
+                        && pattern.split('/').filter(|s| *s == ":id").count() == 1
+                })
                 && self.words.iter().all(|s| s.len() < 500)
                 && self
                     .pages
@@ -66,12 +76,22 @@ impl Policy {
         Ok(())
     }
     pub fn approved_page(&self, route: &str, page: &str) -> bool {
-        self.pages.iter().any(|s| s == page)
+        let numeric = self.numeric_pages.iter().any(|r| r == route);
+        (numeric || self.pages.iter().any(|s| s == page))
             && route.split('/').count() == page.split('/').count()
             && route
                 .split('/')
                 .zip(page.split('/'))
-                .all(|(r, x)| r == ":id" || r == x)
+                .all(|(segment, part)| {
+                    if segment != ":id" {
+                        return segment == part;
+                    }
+                    !numeric
+                        || (!part.is_empty()
+                            && part.len() <= 10
+                            && !part.starts_with('0')
+                            && part.bytes().all(|b| b.is_ascii_digit()))
+                })
     }
     pub fn denied(&self, r: &str) -> bool {
         r.split('/').any(|x| {
@@ -118,7 +138,7 @@ pub async fn policy(a: &App, s: &str) -> Result<(Policy, i32)> {
     ))
 }
 pub fn origin(a: &App, h: &HeaderMap, p: &Policy) -> Result<()> {
-    if !p.enabled || h.get("sec-gpc").is_some() {
+    if !p.enabled || (p.respect_gpc && h.get("sec-gpc").is_some_and(|value| value == "1")) {
         return Err(Error::Denied);
     }
     if !p.collector.is_empty() {
@@ -148,7 +168,10 @@ pub async fn config(State(a): State<App>, Path(s): Path<String>, h: HeaderMap) -
     if h.contains_key("origin") {
         if p.collector.is_empty() {
             let mut proxy = p.clone();
+            // Config is public. The client must learn the site policy before
+            // deciding whether it may collect, even on a GPC-enabled browser.
             proxy.enabled = true;
+            proxy.respect_gpc = false;
             origin(&a, &h, &proxy)?;
         } else {
             delivery::direct(&h, &p)?
@@ -482,5 +505,36 @@ mod tests {
         assert!(p.validate().is_ok());
         p.routes.insert("/:id/42".into(), Some(25));
         assert!(p.validate().is_err());
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+    #[test]
+    fn public_id_is_opt_in_and_must_match_the_whole_path() {
+        let mut p = Policy {
+            host: "example.com".into(),
+            routes: HashMap::from([("/events/:id".into(), None)]),
+            ..Default::default()
+        };
+        assert!(!p.approved_page("/events/:id", "/events/312"));
+        p.numeric_pages.push("/events/:id".into());
+        assert!(p.validate().is_ok());
+        assert!(p.approved_page("/events/:id", "/events/312"));
+        for unsafe_path in [
+            "/events/new",
+            "/events/312?token=a",
+            "/events/312/preview",
+            "/events/312#secret",
+            "/events/0",
+            "/events/0007",
+            "/profiles/312",
+            "/events/12345678901",
+            "/events/%32",
+            "/events/+1",
+        ] {
+            assert!(!p.approved_page("/events/:id", unsafe_path));
+        }
     }
 }

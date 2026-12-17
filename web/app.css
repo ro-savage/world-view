@@ -1196,3 +1196,34 @@ code {
     grid-column: 1/-1;
   }
 }
+
+.page-only {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 20px !important;
+}
+.page-only > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--sub);
+}
+.page-only strong {
+  color: #142536;
+  font-size: 29px;
+  letter-spacing: -1px;
+}
+.visit-page {
+  display: inline-flex;
+  align-items: center;
+  color: #587d75;
+  padding: 3px;
+  border-radius: 4px;
+}
+.visit-page svg {
+  width: 14px;
+  height: 14px;
+}
+.visit-page:hover {
+  color: var(--green);
+  background: white;
+}

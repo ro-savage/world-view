@@ -72,13 +72,14 @@ export function install(plugin: Modules) {
     }
   }
   const gpc = () => Boolean((navigator as any).globalPrivacyControl)
-  let off = gpc() || read(':off') === '1'
+  let off = read(':off') === '1'
   let policy: Policy,
     version = 0,
     current: Client | undefined,
     analytics: ReturnType<Analytics> | undefined
   let stop: ((drop?: boolean) => void) | undefined,
     capturing = false
+  let replayScore = 100
   let start = 0,
     lastActivity = 0,
     path = location.pathname
@@ -144,11 +145,13 @@ export function install(plugin: Modules) {
     if (modules.analytics && !analytics) analytics = modules.analytics(c)
     else if (joining && v.score !== undefined) analytics?.link()
     if (!modules.replay || capturing || !sampling || sampling.value >= m.rate) return
+    replayScore = sampling.value
     capturing = true
+    const activeCapture = { ...c, valid: () => capturing && c.valid() }
     modules
-      .replay(c, sampling.id, sampling.value)
+      .replay(activeCapture, sampling.id, sampling.value)
       .then((fn) => {
-        if (c.valid()) stop = fn
+        if (activeCapture.valid()) stop = fn
         else fn?.(true)
       })
       .catch(() => {})
@@ -175,15 +178,14 @@ export function install(plugin: Modules) {
     const route = match(policy, path)
     if (!route || (!modules.analytics && !route.rate)) write(':prev', '', false)
     if (!route) return
-    const id = uuid(),
-      pathname = path
+    const id = uuid()
     lastActivity = now()
     current = {
       url,
       policy,
       send,
       elapsed: start ? performance.now() - start : 0,
-      valid: () => !off && current?.view.id === id && pathname === location.pathname,
+      valid: () => !off && current?.view.id === id && path === location.pathname,
       view: { id, v: 1, version, nav, at: lastActivity, route: route.route, page: route.page },
     }
     start = 0
@@ -205,10 +207,8 @@ export function install(plugin: Modules) {
     off: () => disable(),
     forget: () => disable(true),
     on: () => {
-      if (!gpc()) {
-        write(':off', '0')
-        location.reload()
-      }
+      write(':off', '0')
+      location.reload()
     },
     page: () => {
       end()
@@ -253,6 +253,7 @@ export function install(plugin: Modules) {
     if (e.persisted) begin('restore')
   })
   function boundary() {
+    filterHistory = false
     end()
     if (!start) start = performance.now()
   }
@@ -268,8 +269,26 @@ export function install(plugin: Modules) {
   document.addEventListener('turbo:load', () => {
     if (policy?.turbo && !current && start) route()
   })
-  addEventListener('popstate', () => {
+  // Only an explicitly marked same-document update can retain the view.
+  // Apply the destination's own denial rules and sample to active capture.
+  let filterHistory = false
+  function filterChange(marked: boolean) {
+    if (!marked || !policy?.turbo || !current) return false
+    const next = match(policy, location.pathname)
+    if (!next) return false
+    if (capturing && replayScore >= next.rate) {
+      stop?.(true)
+      stop = undefined
+      capturing = false
+    }
+    path = location.pathname
+    filterHistory = true
+    return true
+  }
+  addEventListener('popstate', (event) => {
     if (path !== location.pathname) {
+      if (filterChange(event.state?.wvFilter === true || (filterHistory && !event.state?.turbo))) return
+
       boundary()
       if (!policy?.turbo) requestAnimationFrame(route)
     }
@@ -280,6 +299,7 @@ export function install(plugin: Modules) {
       const old = location.pathname,
         result = original.apply(this, args)
       if (old !== location.pathname) {
+        if (filterChange(args[0]?.wvFilter === true)) return result
         boundary()
         if (!policy?.turbo) requestAnimationFrame(route)
       }
@@ -292,6 +312,11 @@ export function install(plugin: Modules) {
     const c = await r.json()
     if (c.policy.host !== location.hostname || (c.policy.collector || location.origin) !== origin)
       throw Error()
+    if (gpc() && c.policy.respect_gpc !== false) {
+      off = true
+      end(true)
+      throw Error('Site honours Global Privacy Control')
+    }
     return c
   }
   setInterval(() => {
@@ -316,7 +341,11 @@ export function install(plugin: Modules) {
         modules.replay &&
         !modules.analytics &&
         Array.from(document.scripts).find(
-          (el) => el.dataset.site === site && el.src === origin + '/wv/worldview.js',
+          (el) =>
+            el.dataset.site === site &&
+            el.src &&
+            new URL(el.src).origin === origin &&
+            new URL(el.src).pathname === '/wv/worldview.js',
         )
       if (pending && document.readyState !== 'complete') {
         const ready = () => begin('document')

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { DimensionEditor } from './dimensions'
 import { match, type Policy } from './types'
 import { Panel, Table, Pick, useData, Tabs, type Ctx, type Row, stamp } from './ui'
 import { Plus, Trash2 } from 'lucide-react'
@@ -73,6 +74,7 @@ export function Settings({ ctx: c }: { ctx: Ctx }) {
               </label>
             ))}
           </div>
+          <DimensionEditor definitions={p.dimensions} change={(dimensions) => edit({ dimensions })} />
           <h3>Public numeric IDs</h3>
           <p>
             Keep individual page paths alongside their route totals. Only select routes with public numeric
@@ -418,7 +420,7 @@ function SearchConsole({ ctx: c }: { ctx: Ctx }) {
   const [message, setMessage] = useState('')
   const { data, error } = useData<Row>(() => c.api('search-console'), [revision], 15000)
   useEffect(() => {
-    if (result) history.replaceState(null, '', location.pathname+location.hash)
+    if (result) history.replaceState(null, '', location.pathname + location.hash)
   }, [result])
   async function action(method: string, body?: Row) {
     setPending(true)

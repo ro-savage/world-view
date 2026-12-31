@@ -99,7 +99,16 @@ struct Metric {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Selections {
+    at: i64,
+    #[serde(default)]
+    seq: i32,
+    values: HashMap<String, String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Batch {
+    dimensions: Option<Selections>,
     v: u8,
     version: i32,
     id: Uuid,
@@ -233,6 +242,20 @@ pub async fn ingest(
     let now = Utc::now();
     let at = DateTime::from_timestamp_millis(b.at).ok_or(Error::Bad("Timestamp"))?;
     check(at < now + Duration::minutes(1) && at > now - Duration::hours(24))?;
+    if let Some(d) = &b.dimensions {
+        check(
+            b.token.is_some()
+                && d.at >= b.at
+                && d.at <= now.timestamp_millis() + 60000
+                && d.seq >= 0
+                && !d.values.is_empty()
+                && d.values.iter().all(|(name, v)| {
+                    p.dimensions
+                        .get(name)
+                        .is_some_and(|dim| dim.values.contains(v))
+                }),
+        )?;
+    }
     for e in &b.events {
         check(
             matches!(
@@ -314,6 +337,12 @@ pub async fn ingest(
         .filter_map(|e| DateTime::from_timestamp_millis(e.at))
         .max()
         .unwrap_or(at)
+        .max(
+            b.dimensions
+                .as_ref()
+                .and_then(|d| DateTime::from_timestamp_millis(d.at))
+                .unwrap_or(at),
+        )
         .max(if b.active > prev.as_ref().map_or(0, |x| x.3) {
             now
         } else {
@@ -375,6 +404,15 @@ pub async fn ingest(
         visit
     };
     if let Some(id) = visit {
+        if let Some(d) = b.dimensions {
+            // A late performance update or a retried request must not undo a selection.
+            sqlx::query("insert into traffic.dimensions as old(site,visit,name,value,at,seq)
+              select $1,$2,key,value,$3,$4 from jsonb_each_text($5)
+              on conflict(site,visit,name) do update set value=excluded.value,at=excluded.at,seq=excluded.seq
+              where (old.at,old.seq)<(excluded.at,excluded.seq)")
+              .bind(&s).bind(id).bind(DateTime::from_timestamp_millis(d.at)).bind(d.seq)
+              .bind(json!(d.values)).execute(&mut *tx).await?;
+        }
         sqlx::query("with u as(update traffic.visits set last_seen=greatest(last_seen,$3),started=least(started,$4) where site=$1 and visit=$2 returning browser) update core.browsers set last_seen=greatest(last_seen,$3) where site=$1 and browser=(select browser from u)").bind(&s).bind(id).bind(activity).bind(at).execute(&mut *tx).await?;
     }
     for e in b.events {

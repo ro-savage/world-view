@@ -10,6 +10,7 @@ export type Policy = {
   routes: Record<string, number | null>
   deny: string[]
   codes: string[]
+  dimensions?: Record<string, { label: string; values: string[] }>
   domains: string[]
   ignore: string[]
   pages: string[]
@@ -72,6 +73,7 @@ declare global {
     WorldView?: {
       off: () => void
       on: () => void
+      set: (values: Record<string, string>) => void
       track: (kind: string, key: string) => void
       view: () => string | undefined
       page: () => void

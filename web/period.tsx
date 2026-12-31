@@ -50,7 +50,8 @@ export function selection(hash: string, today: string) {
     if (interval(a, b, today)) Object.assign(range, { compare, compareStart: a, compareEnd: b })
   }
   const filters: Row = {}
-  for (const dim of [...dimensions, 'slow', 'next']) {
+  const custom = [...params.keys()].filter((k) => /^(custom|browser):[a-z][a-z0-9_]{0,31}$/.test(k))
+  for (const dim of [...dimensions, 'slow', 'next', ...custom]) {
     const value = params.get(dim)
     if (value && value.length <= 300 && Object.keys(filters).length < 19) filters[dim] = value
   }

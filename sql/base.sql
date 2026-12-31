@@ -1,5 +1,5 @@
 with recursive cfg as (
- select site,zone,$2::date d1,($3::date+1) d2,$4::jsonb filters from core.sites where site=$1
+ select site,zone,config->'dimensions' definitions,$2::date d1,($3::date+1) d2,$4::jsonb filters from core.sites where site=$1
 ), dates as (
  select *,d1::timestamp at time zone zone lo,d2::timestamp at time zone zone hi,
  $5::date prior,$6::date prior_end from cfg
@@ -28,7 +28,7 @@ with recursive cfg as (
 ), matched as materialized (
  select distinct coalesce(visit,id) ref,current_period from candidates c cross join dates d
  where not exists(
- select from jsonb_each_text(d.filters) f where
+ select from jsonb_each_text(d.filters) f where f.key not like 'custom:%' and f.key not like 'browser:%' and
  (case f.key
  when 'landing' then c.landing=f.value when 'exit' then c.exit_page=f.value
  when 'page' then c.page=f.value when 'route' then c.route=f.value
@@ -42,8 +42,21 @@ with recursive cfg as (
  when 'without' then c.entry->>'channel'<>f.value
  when 'next' then (case when c.next_parent=c.id then c.next_page else 'No linked page' end)=f.value
  else coalesce(nullif(c.entry->>f.key,''),c.tech->>f.key,'Unknown')=f.value end) is not true)
+), selections as (
+ select m.ref,m.current_period,x.name,x.value,
+ first_value(x.value) over(partition by m.current_period,v.browser,x.name order by x.at desc,x.seq desc,x.visit) latest
+ from dates d join traffic.dimensions x on x.site=d.site
+ join traffic.visits v on v.site=x.site and v.visit=x.visit
+ join matched m on m.ref=x.visit
+ where (d.definitions->x.name->'values') ? x.value
+), attributes as (
+ select ref,current_period,jsonb_object_agg('custom:'||name,value)||jsonb_object_agg('browser:'||name,latest) attrs
+ from selections group by 1,2
 ), filtered as materialized (
- select c.* from candidates c join matched m on m.ref=coalesce(c.visit,c.id) and m.current_period=c.current_period
+ select c.*,a.attrs from candidates c join matched m on m.ref=coalesce(c.visit,c.id) and m.current_period=c.current_period
+ left join attributes a on a.ref=m.ref and a.current_period=m.current_period
+ where not exists(select from jsonb_each_text($4) f where (f.key like 'custom:%' or f.key like 'browser:%')
+ and (a.attrs->>f.key) is distinct from f.value)
 ), pages as materialized(select * from filtered where current_period=1),
 hits as materialized (
  select h.*,p.browser,p.visit,p.current_period,p.entry,p.original from reporting.hits h join filtered p on p.site=h.site and p.id=h.view_id

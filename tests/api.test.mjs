@@ -377,3 +377,55 @@ test('report tools count only goal pages, keep nonconverters and map recorded cl
   const annual = await call('report', { compare: 'year' })
   assert.equal(annual.prior.slice(0, 4), String(Number(current.start.slice(0, 4)) - 1))
 })
+
+test('custom dimensions count the latest selection per session and browser independently', async () => {
+  const name = site + 'prefs'
+  await fixture(name)
+  const call = (p, ...args) => request('/api/v1/' + name + '/' + p, ...args)
+  const { policy } = await call('settings')
+  policy.dimensions = {
+    area: { label: 'Search area', values: ['North', 'South', 'All'] },
+    place: { label: 'Search place', values: ['City', 'All'] },
+  }
+  await call('settings', { policy, version: 1 }, 200, 'PUT')
+  const pick = (at, area, place = 'All') => ({ at, values: { area, place } })
+  const a = view({ version: 2, dimensions: pick(stamp, 'North', 'City') })
+  await send(a, name)
+  const updated = { ...a, dimensions: pick(stamp + 500, 'South') }
+  await send(updated, name)
+  await send(updated, name)
+  await send(a, name)
+  await send(view({ version: 2, at: stamp + 1000 }), name)
+  const later = stamp + 2000000
+  await send(view({ version: 2, at: later, dimensions: pick(later, 'North', 'City') }), name)
+  await send(view({ version: 2, at: later, token: uuid(), dimensions: pick(later, 'All') }), name)
+  await send(view({ version: 2, at: later, token: uuid() }), name)
+  await send({ ...a, dimensions: pick(stamp + 1000, 'PRIVATE') }, name, 400)
+  await send({ ...a, dimensions: { at: stamp, values: { unapproved: 'All' } } }, name, 400)
+  await send({ ...a, id: uuid(), token: undefined, tab: undefined, score: undefined }, name, 400)
+  const report = await call('report', {})
+  assert.equal(summary(report).sessions, 4)
+  const values = report.dimensions.filter((x) => x.name === 'area')
+  const counts = Object.fromEntries(values.map((x) => [x.value, [x.sessions, x.browsers]]))
+  assert.deepEqual(counts, { South: [1, 0], North: [1, 1], All: [1, 1] })
+  assert.equal(
+    (await call('report', { filters: { 'custom:area': 'South' } })).dimensions.find((x) => x.name === 'place')
+      .value,
+    'All',
+  )
+  const north = await call('report', { filters: { 'browser:area': 'North' } })
+  assert.equal(summary(north).sessions, 2)
+  assert.equal(north.dimensions.find((x) => x.name === 'place' && x.browsers === 1).value, 'City')
+  assert.equal((await call('sessions', { filters: { 'custom:area': 'South' } })).length, 1)
+  await call('goals', {
+    name: 'Home',
+    kind: 'page',
+    label: '/',
+    unit: 'event',
+    enabled: true,
+    engaged: true,
+    backfill: true,
+  })
+  const goals = await call('goal-breakdown', { goal: 'Home', dimension: 'custom:area' })
+  assert.equal(goals.find((x) => x.label === 'South').converted, 1)
+})

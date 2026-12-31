@@ -209,10 +209,18 @@ pub async fn goals(
     let (lo, hi) = r.dates(&a, &s).await?;
     let goal = r.goal.ok_or(Error::Bad("Choose a goal"))?;
     let dimension = r.dimension.unwrap_or_else(|| "page".into());
-    check(matches!(
-        dimension.as_str(),
-        "page" | "landing" | "channel" | "source" | "campaign" | "device" | "country"
-    ))?;
+    let custom = if let Some(key) = dimension.strip_prefix("custom:") {
+        policy(&a, &s).await?.0.dimensions.contains_key(key)
+    } else {
+        false
+    };
+    check(
+        custom
+            || matches!(
+                dimension.as_str(),
+                "page" | "landing" | "channel" | "source" | "campaign" | "device" | "country"
+            ),
+    )?;
     // Filtering out nonconverters first would make every rate look like 100%.
     r.filters.remove("goal");
     let data = sqlx::query_scalar(concat!(

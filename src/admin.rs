@@ -1,4 +1,31 @@
 use super::*;
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Dimension {
+    label: String,
+    pub values: Vec<String>,
+}
+impl Dimension {
+    fn valid(&self, key: &str) -> bool {
+        let text = |v: &str| {
+            !v.is_empty() && v.len() <= 96 && v.trim() == v && !v.chars().any(char::is_control)
+        };
+        key.len() <= 32
+            && key.starts_with(|c: char| c.is_ascii_lowercase())
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && text(&self.label)
+            && (1..=200).contains(&self.values.len())
+            && self.values.iter().all(|v| text(v))
+            && self
+                .values
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                == self.values.len()
+    }
+}
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
@@ -14,6 +41,8 @@ pub struct Policy {
     pub routes: HashMap<String, Option<u8>>,
     pub deny: Vec<String>,
     pub codes: Vec<String>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub dimensions: HashMap<String, Dimension>,
     pub domains: Vec<String>,
     pub ignore: Vec<String>,
     pub pages: Vec<String>,
@@ -30,6 +59,11 @@ fn gpc_default() -> bool {
 impl Policy {
     fn validate(&self) -> Result<()> {
         delivery::validate(self)?;
+        if self.dimensions.len() > 10 || !self.dimensions.iter().all(|(key, d)| d.valid(key)) {
+            return Err(Error::Bad(
+                "Use up to 10 dimensions with lowercase keys and 1–200 distinct approved values each",
+            ));
+        }
         check(
             self.host.len() < 254
                 && self.host.split('.').all(code)

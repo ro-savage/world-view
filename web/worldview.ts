@@ -1,6 +1,11 @@
 import { onCLS, onFCP, onINP, onLCP, onTTFB } from 'web-vitals'
 import { install } from './client'
 
+// Keep only approved choices in memory. An initial reading rides on the
+// existing page packet. Turbo changes do not need a separate identity.
+const lastValues = new Map<string, string>()
+let lastReading = 0,
+  sequence = 0
 install({
   analytics: ({ policy, view, send, elapsed }) => {
     const { nav } = view,
@@ -56,10 +61,13 @@ install({
     const identity = view.token
       ? view
       : { ...view, id: uuid(), tab: undefined, parent: undefined, score: undefined }
+    let dimensions: { at: number; seq: number; values: Record<string, string> } | undefined
+    if (nav !== 'route' || now() - lastReading >= 1800000) lastValues.clear()
     let changed = true
     function flush() {
       if (stopped || !changed) return
-      send('collect', { ...identity, ...current, active: Math.floor(active / 1000) })
+      send('collect', { ...identity, ...current, dimensions, active: Math.floor(active / 1000) })
+      dimensions = undefined
       events.length = 0
       metrics.length = 0
       changed = false
@@ -77,6 +85,24 @@ install({
       }
     }
     const api = {
+      start: flush,
+      set: (values: Record<string, string>) => {
+        if (!view.token || stopped || !policy.dimensions || !values) return
+        const time = now()
+        for (const [name, definition] of Object.entries(policy.dimensions)) {
+          const value = values[name]
+          if (!definition.values.includes(value) || lastValues.get(name) === value) continue
+          lastValues.set(name, value)
+          if (!dimensions) {
+            dimensions = { at: time, seq: ++sequence, values: {} }
+            setTimeout(flush, 200)
+          }
+          dimensions.at = time
+          dimensions.values[name] = value
+          lastReading = time
+          changed = true
+        }
+      },
       track: action,
       link: () => {
         changed = true
@@ -137,7 +163,6 @@ install({
       current.metrics.push({ name: 'Route', value: elapsed, seq: 1 })
       changed = true
     }
-    flush()
     if (!view.token) return api
     if ('IntersectionObserver' in window) {
       observer = new IntersectionObserver(

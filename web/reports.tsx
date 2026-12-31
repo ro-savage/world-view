@@ -23,7 +23,8 @@ import {
   Change,
 } from './ui'
 import { Audience } from './overview'
-import { ArrowRight, Plus } from 'lucide-react'
+import { ArrowRight, Plus, Flame } from 'lucide-react'
+import { CustomDimensions, dimensionLabel } from './dimensions'
 import { Heatmap } from './heatmap'
 const canWatch = (c: Ctx) => ['owner', 'reviewer'].includes(c.site.role)
 function PlayLatest({ ctx: c, filters }: { ctx: Ctx; filters: Row }) {
@@ -54,8 +55,21 @@ function PlayLatest({ ctx: c, filters }: { ctx: Ctx; filters: Row }) {
     </button>
   )
 }
-export function Content({ ctx: c }: { ctx: Ctx }) {
-  const [heat, openHeat] = useState('')
+export function Content({
+  ctx: c,
+  heat,
+  openHeat,
+}: {
+  ctx: Ctx
+  heat: string
+  openHeat: (path: string) => void
+}) {
+  const recorded: Row[] = c.report.heatPages || []
+  const choices = [
+    ...new Set<string>([...recorded.map((p) => p.page), ...breakdown(c, 'page').map((p) => p.label)]),
+  ]
+  const preferred = choices.includes(c.filters.page) ? c.filters.page : choices[0]
+  const device = c.filters.device || recorded.find((p) => p.page === heat)?.device || 'Desktop'
   const [group, setGroup] = useState('Pages')
   const dimension = group === 'Pages' ? 'page' : 'route'
   const pages = breakdown(c, dimension),
@@ -65,10 +79,30 @@ export function Content({ ctx: c }: { ctx: Ctx }) {
   const filtered = events.filter((e) => k === 'All actions' || e.kind === k)
   return (
     <>
-      {heat && <Heatmap ctx={c} page={heat} close={() => openHeat('')} />}
+      {canWatch(c) && choices.includes(heat) && (
+        <Heatmap
+          key={heat}
+          ctx={c}
+          page={heat}
+          pages={choices}
+          selectPage={openHeat}
+          initialDevice={device}
+          close={() => openHeat('')}
+        />
+      )}
       <Panel
         title="Page engagement"
-        tools={<Tabs value={group} set={setGroup} options={['Pages', 'Routes']} />}
+        tools={
+          <div className="tools">
+            <Tabs value={group} set={setGroup} options={['Pages', 'Routes']} />
+            {canWatch(c) && preferred && (
+              <button className="primary" onClick={() => openHeat(preferred)}>
+                <Flame />
+                Heatmaps
+              </button>
+            )}
+          </div>
+        }
       >
         <Table
           cols={[
@@ -144,6 +178,7 @@ export function Content({ ctx: c }: { ctx: Ctx }) {
 export function Visitors({ ctx: c }: { ctx: Ctx }) {
   return (
     <>
+      <CustomDimensions ctx={c} />
       <Audience ctx={c} />
       <Rank
         ctx={c}
@@ -606,6 +641,11 @@ function GoalBreakdown({
                 {v}
               </option>
             ))}
+            {Object.keys(c.settings.policy.dimensions || {}).map((key) => (
+              <option key={key} value={'custom:' + key}>
+                {c.settings.policy.dimensions[key].label}
+              </option>
+            ))}
           </select>
         </div>
       }
@@ -613,7 +653,14 @@ function GoalBreakdown({
     >
       {data ? (
         <Table
-          cols={[dimension, 'Sessions', 'Converting sessions', 'Events', 'Rate', '']}
+          cols={[
+            dimensionLabel(c.settings.policy.dimensions, dimension),
+            'Sessions',
+            'Converting sessions',
+            'Events',
+            'Rate',
+            '',
+          ]}
           rows={data.map((x) => [
             ['page', 'landing'].includes(dimension) ? (
               <PageLabel ctx={c} path={x.label} />

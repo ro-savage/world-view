@@ -29,6 +29,7 @@ import {
   ChartNoAxesCombined,
 } from 'lucide-react'
 import './app.css'
+import { dimensionLabel } from './dimensions'
 import { Period, selection, reportHash, dimensions } from './period'
 import { type Ctx, type Row, Panel, State, Modal, Pick, Table, day, short, totals, useData, n } from './ui'
 import { Overview } from './overview'
@@ -289,8 +290,15 @@ function Dashboard({
   leave: () => void
 }) {
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: site.zone }).format(new Date())
-  const { range, filters } = useMemo(() => selection(hash, today), [hash, today])
+  const params = new URLSearchParams(hash.slice(1))
+  const heat = page === 'Content' ? params.get('heatmap') || '' : ''
+  params.delete('heatmap')
+  const reportParams = params.toString()
+  const { range, filters } = useMemo(() => selection('#' + reportParams, today), [reportParams, today])
   const bookmark = reportHash(range, filters, today)
+  const heatLink = (path: string) =>
+    path ? bookmark + (bookmark ? '&' : '#') + 'heatmap=' + encodeURIComponent(path) : bookmark
+  const currentLink = heatLink(heat)
   const filter = (next: Row) => navigate(site.site, page, reportHash(range, next, today))
   const [menu, toggle] = useState(false),
     [popup, show] = useState(''),
@@ -348,12 +356,12 @@ function Dashboard({
     demo && s.site === 'events' ? 'techevents.co.nz' : demo && s.site === 'journal' ? 'fieldnotes.nz' : s.host
   useEffect(() => {
     const path = dashboardPath(site.site, page)
-    if (location.pathname + location.hash !== path + bookmark) {
+    if (location.pathname + location.hash !== path + currentLink) {
       const callback = new URLSearchParams(location.search).get('search')
       history.replaceState(
         null,
         '',
-        path + (callback ? '?search=' + encodeURIComponent(callback) : '') + bookmark,
+        path + (callback ? '?search=' + encodeURIComponent(callback) : '') + currentLink,
       )
     }
     document.title = page + ' · ' + title(site) + ' · World View'
@@ -361,7 +369,7 @@ function Dashboard({
     show('')
     inspect('')
     play('')
-  }, [site.site, page, bookmark])
+  }, [site.site, page, currentLink])
   const dateLabel =
     range.end === today && range.start === day(today, -6)
       ? 'Last 7 days'
@@ -430,7 +438,7 @@ function Dashboard({
       case 'Acquisition':
         return <Sources ctx={c} />
       case 'Content':
-        return <Content ctx={c} />
+        return <Content ctx={c} heat={heat} openHeat={(path) => navigate(site.site, page, heatLink(path))} />
       case 'Audience':
         return <Visitors ctx={c} />
       case 'Performance':
@@ -564,7 +572,7 @@ function Dashboard({
                   filter(next)
                 }}
               >
-                {d} · {v}
+                {dimensionLabel(settings?.policy.dimensions, d)} · {v}
                 <X />
               </button>
             ))}
@@ -662,17 +670,36 @@ function Dashboard({
           >
             <label>
               Dimension
-              <Pick options={dimensions} value={dimension} set={select} />
+              <select value={dimension} onChange={(e) => select(e.target.value)}>
+                {dimensions.map((d) => (
+                  <option key={d}>{d}</option>
+                ))}
+                {Object.keys(settings?.policy.dimensions || {}).flatMap((key) =>
+                  ['custom:' + key, 'browser:' + key].map((d) => (
+                    <option key={d} value={d}>
+                      {dimensionLabel(settings?.policy.dimensions, d)}
+                    </option>
+                  )),
+                )}
+              </select>
             </label>
             <label>
               {dimension === 'without' ? 'Exclude channel' : 'Equals'}
-              <input
-                key={dimension}
-                name="value"
-                list="values"
-                required
-                placeholder="Select or enter a value"
-              />
+              {settings?.policy.dimensions?.[dimension.split(':')[1]] ? (
+                <select name="value" required key={dimension}>
+                  {settings.policy.dimensions[dimension.split(':')[1]].values.map((v: string) => (
+                    <option key={v}>{v}</option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  key={dimension}
+                  name="value"
+                  list="values"
+                  required
+                  placeholder="Select or enter a value"
+                />
+              )}
               <datalist id="values">
                 {(report?.breakdown || [])
                   .filter((b: Row) => b.dimension === (dimension === 'without' ? 'channel' : dimension))

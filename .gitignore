@@ -10,3 +10,6 @@ dist/
 
 # Private per-installation Kamal configuration and credentials
 /deployments/
+
+.DS_Store
+/debug_logs/

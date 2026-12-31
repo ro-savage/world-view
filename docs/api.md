@@ -123,6 +123,26 @@ The site policy field `respect_gpc` defaults to true for existing and new sites.
 
 Use inactive policies to retire sites while preserving historical access. New policy versions affect future uploads. An in-flight update under a stale version can be lost. The player reads the manifest that was active at capture.
 
+### Custom dimensions
+
+Set up public categories in Settings → Collection & replay → Custom dimensions. Each site policy may have up to 10 definitions. Keys start with a lowercase letter and contain up to 32 lowercase ASCII letters, digits or underscores. Each label and approved value is non-empty, trimmed, and at most 96 UTF-8 bytes. Supply 1–200 distinct values per key. For example:
+
+```json
+{"dimensions":{"topic":{"label":"Reading topic","values":["All topics","Art","Music"]}}}
+```
+
+Subscribe before loading the tracker. The ready event fires for recognised page views. Read the site's current choice in the handler and call the same setter when it changes.
+
+```js
+window.addEventListener('worldview:ready', () => {
+  window.WorldView.set({topic: document.querySelector('#topic')?.value || 'All topics'})
+})
+```
+
+The setter accepts partial changes. Explicitly send an approved default on reset. Initial values travel with the normal page packet. Repeated values are suppressed in the running document, with a fresh snapshot for full page loads and restored sessions. The collector validates all keys and values and keeps the latest selection per session. Anonymous views cannot supply dimensions. Never send personal identifiers or arbitrary user input. The definitions are public.
+
+The report's `dimensions` rows contain name, value, sessions and browsers. Each named value is counted once per session or once per recognised browser using the latest observation in the matching sessions. The denominator for each share includes only reported values for that key. Use `custom:topic` to filter sessions by their selection or `browser:topic` to select browsers by their latest preference. Goal breakdowns support `custom:topic` and omit sessions without that dimension. Dimensions are separate from inferred location, events and goals. Browser erasure and expiry remove their attached session values.
+
 ### Report selection
 
 ```json

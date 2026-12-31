@@ -27,8 +27,22 @@ function Snapshot({ ctx: c, id }: { ctx: Ctx; id: string }) {
     />
   )
 }
-export function Heatmap({ ctx: c, page, close }: { ctx: Ctx; page: string; close: () => void }) {
-  const [device, choose] = useState(c.filters.device || 'Desktop')
+export function Heatmap({
+  ctx: c,
+  page,
+  pages,
+  selectPage,
+  initialDevice,
+  close,
+}: {
+  ctx: Ctx
+  page: string
+  pages: string[]
+  selectPage: (page: string) => void
+  initialDevice: string
+  close: () => void
+}) {
+  const [device, choose] = useState(initialDevice)
   const [mode, set] = useState('Page top')
   const { data, busy, error } = useData<Row>(
     () => c.api('heatmap', { ...c.range, filters: { ...c.filters, device }, page, device }),
@@ -41,18 +55,35 @@ export function Heatmap({ ctx: c, page, close }: { ctx: Ctx; page: string; close
   const sample = data?.sample
   const ratio = sample ? sample.width / sample.height : device === 'Mobile' ? 0.5 : 1.5
   return (
-    <Modal title={'Heatmap · ' + pageName(c, page)} close={close} wide>
+    <Modal title="Heatmaps" close={close} wide>
+      <div className="tools heat-select">
+        <select aria-label="Heatmap page" value={page} onChange={(e) => selectPage(e.target.value)}>
+          {pages.map((path) => {
+            const title = pageName(c, path)
+            const count = (c.report.heatPages || [])
+              .filter((p: Row) => p.page === path)
+              .reduce((n: number, p: Row) => n + p.recordings, 0)
+            return (
+              <option key={path} value={path}>
+                {title}
+                {title === path ? '' : ' · ' + path}
+                {count ? ' — ' + count + ' recorded' : ''}
+              </option>
+            )
+          })}
+        </select>
+        <select aria-label="Heatmap device" value={device} onChange={(e) => choose(e.target.value)}>
+          {['Desktop', 'Mobile', 'Tablet'].map((d) => (
+            <option key={d}>{d}</option>
+          ))}
+        </select>
+      </div>
       <div className="tools">
         <Tabs
           value={mode}
           set={set}
           options={['Page top', 'All clicks', 'Repeated clicks', 'Scroll depth']}
         />
-        <select aria-label="Heatmap device" value={device} onChange={(e) => choose(e.target.value)}>
-          {['Desktop', 'Mobile', 'Tablet'].map((d) => (
-            <option key={d}>{d}</option>
-          ))}
-        </select>
       </div>
       {data ? (
         <>

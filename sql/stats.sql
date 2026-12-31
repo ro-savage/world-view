@@ -12,6 +12,11 @@
  count(distinct visit) filter(where repeat_visit) repeat_visit,count(distinct visit) filter(where not repeat_visit) fresh,
  count(distinct visit) filter(where p.id in(select view_id from hits)) converting
  from filtered p group by 1,2
+), custom_counts as (
+ select split_part(k.key,':',2) name,k.value,count(distinct p.visit) filter(where k.key like 'custom:%') sessions,
+ count(distinct p.browser) filter(where k.key like 'browser:%') browsers
+ from (select distinct visit,browser,attrs from pages where attrs is not null) p
+ cross join lateral jsonb_each_text(p.attrs) k group by 1,2
 ), movement as (
  select current_period, 'page' dimension,page label,count(*) amount from filtered group by 1,3
  union all select current_period,'channel',entry->>'channel',count(distinct visit) from filtered where visit is not null group by 1,3
@@ -59,8 +64,14 @@
  from core.browsers b join dates d using(site) cross join (values(7),(30)) a(n)
  where first_seen>=lo and first_seen<hi and first_seen<=now()-n*interval '1 day' and browser in(select browser from pages) group by n
 ), record_stats as(
- select view_id,sum(octet_length(payload)) bytes,max(duration) duration,bool_or(final) and max(seq)+1=count(*) complete
+ select view_id,bool_or(seq=0) has_snapshot,sum(octet_length(payload)) bytes,max(duration) duration,bool_or(final) and max(seq)+1=count(*) complete
  from replay.chunks c join pages p on p.site=c.site and p.id=c.view_id group by view_id
+), heat_pages as (
+ select p.page, p.tech->>'device' device, count(*) recordings
+ from pages p join record_stats r on r.view_id=p.id
+ where p.at>now()-interval '7 days' and not p.withdrawn and p.visit is not null
+ and r.has_snapshot
+ group by 1,2 order by recordings desc,p.page,device limit 300
 ), credited as (
  select h.name,h.amount,h.currency,m.model,coalesce(m.touch->>'channel','Unattributed') channel,coalesce(m.touch->>'campaign','') campaign
  from hits h
@@ -89,12 +100,14 @@ select jsonb_build_object(
  'attribution',(select jsonb_agg(t order by events desc) from attribution t),
  'funnel',(select jsonb_agg(t) from stages t),
  'retention',(select jsonb_agg(t order by n) from cohort t),
+ 'heatPages',(select jsonb_agg(t order by recordings desc,page,device) from heat_pages t),
  'replay',(select jsonb_build_object('uploaded',count(*),'complete',count(*) filter(where complete),'bytes',sum(bytes),'duration',sum(duration)) from record_stats),
  'monthly',(select jsonb_agg(t order by month_start) from reporting.monthly t where site=$1 and month_start between $2 and $3),
  'archive',(select jsonb_agg(t order by day) from reporting.daily t where site=$1 and day between $2 and $3),
  'exclusions',(select jsonb_object_agg(reason,n) from (select reason,sum(n) n from traffic.exclusions where site=$1 and day between $2 and $3 group by reason)t),
  'outcomes',(select jsonb_agg(t) from (select label,currency,count(*) total,sum(amount) amount,count(*)filter(where view_id is null) unlinked from goals.outcomes where site=$1 and at>=lo and at<hi group by 1,2)t),
  'zone',zone,'start',d1,'end',d2-1,'now',now(),'prior',prior,'priorEnd',prior_end,
+ 'dimensions',coalesce((select jsonb_agg(t order by name,value) from custom_counts t),'[]'),
  'changes',coalesce((select jsonb_agg(m) from movers m),'[]'),
  'priorArchive',(select jsonb_agg(jsonb_build_object('day',day,'views',totals->'views')) from reporting.daily
  where site=$1 and filters='{}'::jsonb and day between prior and prior_end),'conflicts',(select count(*) from pages where source->>'conflict'='true')

@@ -22,6 +22,8 @@ type Client = {
   valid: () => boolean
 }
 export type Analytics = (c: Client) => {
+  start: () => void
+  set: (values: Record<string, string>) => void
   flush: () => void
   track: (kind: string, label: string) => void
   stop: (drop: boolean) => void
@@ -142,8 +144,11 @@ export function install(plugin: Modules) {
       }
       if (v.token && sampling && m.rate > 0) v.score = sampling.value
     }
-    if (modules.analytics && !analytics) analytics = modules.analytics(c)
-    else if (joining && v.score !== undefined) analytics?.link()
+    if (modules.analytics && !analytics) {
+      analytics = modules.analytics(c)
+      if (v.token && policy.dimensions) window.dispatchEvent(new Event('worldview:ready'))
+      analytics?.start()
+    } else if (joining && v.score !== undefined) analytics?.link()
     if (!modules.replay || capturing || !sampling || sampling.value >= m.rate) return
     replayScore = sampling.value
     capturing = true
@@ -215,6 +220,9 @@ export function install(plugin: Modules) {
       begin('route')
     },
     view: () => (current?.view.token ? current.view.id : undefined),
+    set: (values) => {
+      if (current?.view.token && current.valid()) analytics?.set(values)
+    },
     track: (kind, label) => {
       if (['search', 'custom', '404', 'click'].includes(kind)) analytics?.track(kind, label)
     },
@@ -226,7 +234,7 @@ export function install(plugin: Modules) {
       end(true)
     }
   })
-  for (const k of ['pointerdown', 'scroll', 'pointermove', 'touchstart', 'click'])
+  for (const k of ['pointerdown', 'scroll', 'pointermove', 'touchstart', 'click', 'change'])
     addEventListener(
       k,
       () => {

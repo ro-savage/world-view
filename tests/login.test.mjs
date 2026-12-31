@@ -403,3 +403,101 @@ test('report shortcuts, dates and filters survive navigation, reload and history
   await lab.getByRole('button', { name: 'Play latest' }).click()
   await page.getByRole('slider', { name: 'Seek' }).waitFor()
 })
+
+test('Heatmaps button is visible without scrolling on mobile and supports direct page links', async (t) => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(6000)
+  await signIn(page, undefined, '/sites/events/content')
+  await page.setViewportSize({ width: 390, height: 844 })
+  const button = page.getByRole('button', { name: 'Heatmaps', exact: true })
+  await button.waitFor()
+  const box = await button.boundingBox()
+  assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.y + box.height <= 844)
+  await button.click()
+  const picker = page.getByLabel('Heatmap page', { exact: true })
+  await picker.selectOption('/')
+  assert.match(page.url(), /heatmap=%2F$/)
+  await picker.selectOption('/lab/')
+  assert.match(page.url(), /heatmap=%2Flab%2F/)
+  await page.reload()
+  await picker.waitFor()
+  assert.equal(await picker.inputValue(), '/lab/')
+  assert.equal(await page.getByLabel('Heatmap device').inputValue(), 'Mobile')
+  await page.locator('.heat svg ellipse').first().waitFor()
+  assert.ok(await page.getByRole('dialog').evaluate((el) => el.scrollWidth <= el.clientWidth))
+  await page.getByLabel('Close', { exact: true }).click()
+  assert.ok(!page.url().includes('heatmap='))
+  await page.getByRole('button', { name: 'Routes', exact: true }).click()
+  await button.click()
+  await picker.waitFor()
+})
+
+test('custom dimensions report switches counts and filters goals and replays via links', async (t) => {
+  const admin = await login('admin@example.test')
+  const siteId = 'dimensions'
+  const dimensions = {
+    topic: { label: 'Reading topic', values: ['Art', 'Music'] },
+    format: { label: 'Format', values: ['Print', 'Online'] },
+  }
+  assert.equal(
+    (
+      await api(admin, 'sites', 'POST', {
+        site: siteId,
+        zone: 'UTC',
+        policy: { host: '127.0.0.1', recognize: true, enabled: true, routes: { '/': 0 }, dimensions },
+      })
+    ).status,
+    200,
+  )
+  const token = crypto.randomUUID()
+  const base = Date.now() - 4000000
+  for (const [i, topic, format] of [
+    [0, 'Art', 'Print'],
+    [1, 'Music', 'Online'],
+    [2, 'Art', 'Online'],
+  ]) {
+    const at = base + i * 1900000
+    const v = {
+      v: 1,
+      id: crypto.randomUUID(),
+      version: 1,
+      at,
+      route: '/',
+      width: 1024,
+      lang: 'en',
+      nav: 'document',
+      token: i === 2 ? crypto.randomUUID() : token,
+      tab: crypto.randomUUID(),
+      dimensions: { at, values: { topic, format } },
+    }
+    assert.equal(
+      (
+        await fetch(site + '/wv/' + siteId + '/collect', {
+          method: 'POST',
+          headers: { origin: site, 'content-type': 'application/json' },
+          body: JSON.stringify(v),
+        })
+      ).status,
+      204,
+    )
+  }
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(7000)
+  await signIn(page, undefined, '/sites/dimensions/audience')
+  const panel = page.locator('section').filter({ hasText: 'Custom dimensions' }).first()
+  await panel.getByText('Reading topic', { exact: true }).first().waitFor()
+  const art = panel.locator('tr').filter({ hasText: 'Art' })
+  assert.match(await art.innerText(), /50%/)
+  await panel.getByRole('button', { name: 'Sessions', exact: true }).click()
+  assert.match(await art.innerText(), /66.7%/)
+  await art.click()
+  await page.waitForURL(/custom%3Atopic=Art/)
+  await page.reload()
+  await panel.getByText('Reading topic', { exact: true }).first().waitFor()
+  await page.getByRole('button', { name: 'Watch replays', exact: true }).click()
+  await page.waitForURL(/replays.*custom%3Atopic=Art/)
+})

@@ -29,6 +29,10 @@ create table if not exists traffic.visits(
 alter table traffic.visits add column if not exists sample smallint;
 create index if not exists visits_recent on traffic.visits(site,browser,started desc);
 create index if not exists visits_started on traffic.visits(site,started);
+create table if not exists traffic.dimensions(
+ site text,visit uuid,name text,value text not null,at timestamptz not null,seq int not null,
+ primary key(site,visit,name), foreign key(site,visit) references traffic.visits on delete cascade
+);
 create table if not exists traffic.views(
  site text references core.sites, id uuid, visit uuid, at timestamptz not null, received timestamptz not null default now(),
  tab uuid, parent uuid, route text not null, page text not null, nav text not null, source jsonb not null,

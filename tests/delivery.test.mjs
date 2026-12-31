@@ -491,3 +491,40 @@ test('public text and dropdowns survive playback without option values, input, o
   assert.deepEqual(await selected(), ['Anywhere', 'All cities'])
   assert.deepEqual(failures, [])
 })
+
+test('WorldView.set sends only approved changed dimensions for recognised browsers', async (t) => {
+  const address = await websiteServer(t)
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  for (const recognize of [true, false]) {
+    const { site, website, collector } = await fixture('proxy', recognize, address)
+    const { version, policy } = await api(site + '/settings', undefined, 200, 'GET')
+    policy.dimensions = { choice: { label: 'Choice', values: ['One', 'Two', 'All'] } }
+    await api(site + '/settings', { version, policy }, 200, 'PUT')
+    const { page, traffic } = await visit(browser, site, website, collector, ['worldview'])
+    await page.addInitScript(() =>
+      window.addEventListener('worldview:ready', () =>
+        window.WorldView.set({ choice: 'One', junk: 'private-sample' }),
+      ),
+    )
+    await page.reload()
+    await page.waitForFunction(() => typeof window.WorldView?.set === 'function', {}, { timeout: 2500 })
+    await wait(400)
+    await page.evaluate(() => {
+      window.WorldView.set({ choice: 'One' })
+      window.WorldView.set({ choice: 'private-sample' })
+      window.WorldView.set({ choice: 'Two' })
+      window.WorldView.set({ choice: 'Two' })
+    })
+    await wait(500)
+    await page.evaluate(() => {
+      window.WorldView.off()
+      window.WorldView.set({ choice: 'All' })
+    })
+    await wait(400)
+    const selections = traffic.flatMap((x) => (x.body.dimensions ? [x.body.dimensions.values] : []))
+    assert.deepEqual(selections, recognize ? [{ choice: 'One' }, { choice: 'Two' }] : [])
+    assert.ok(!JSON.stringify(traffic).includes('private-sample'))
+    await page.close()
+  }
+})

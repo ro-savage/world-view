@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>World View · Self-hosted web analytics, heatmaps and session replay</title>
+    <meta
+      name="description"
+      content="Run traffic reports, funnels, heatmaps and session replay on one small VM with PostgreSQL. Keep visitor data on your own server."
+    />
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="./"><img src="mark.svg" width="38" height="38" alt="" />World View</a>
+      <nav>
+        <a href="#privacy">Privacy</a><a href="#setup">Setup</a
+        ><a href="https://github.com/ro-savage/world-view">GitHub ↗</a>
+      </nav>
+    </header>
+    <main>
+      <div class="hero">
+        <h1>Why send my visitors’ data to someone else?</h1>
+        <p>
+          I wanted to know how people found my sites and see where they got stuck. I also wanted to be the
+          only one collecting that data.
+        </p>
+        <p>
+          So I built <strong>World View</strong>. It’s one open source analytics engine that replaces what I
+          used Google Analytics or Plausible for, plus the heatmaps and session replays I’d get from Hotjar,
+          Crazy Egg or PostHog.
+        </p>
+        <div class="actions">
+          <a class="button" href="#setup">Host it yourself ↓</a
+          ><a href="https://github.com/ro-savage/world-view">View on GitHub ↗</a>
+        </div>
+      </div>
+      <figure>
+        <nav aria-label="Dashboard screenshots">
+          <a href="desktop.webp" aria-current="true">Overview</a>
+          <a href="heatmap.webp">Heatmaps</a>
+          <a href="replay.webp">Session replay</a>
+        </nav>
+        <a id="full" href="desktop.webp"
+          ><img
+            src="desktop.webp"
+            alt="Traffic and goal trends for a sample events site"
+            width="1440"
+            height="1000"
+        /></a>
+        <figcaption>Sample data · Select the image for full size</figcaption>
+      </figure>
+      <section>
+        <h2>Where did people drop off?</h2>
+        <p>
+          On an events site, I want to know how many people went from browsing the listings to clicking “Get
+          tickets”. World View lets me follow that question through the whole dashboard.
+        </p>
+        <dl>
+          <dt>Traffic</dt>
+          <dd>
+            Compare search, referrals and campaigns. Filter to mobile visitors and carry that filter into
+            other reports.
+          </dd>
+          <dt>Funnels</dt>
+          <dd>
+            Set up the steps from the event list to the ticket link. See how many visitors made it through
+            each step.
+          </dd>
+          <dt>Performance</dt>
+          <dd>
+            Check real page load times, layout shifts and responsiveness on the pages where visitors leave.
+          </dd>
+          <dt>Heatmaps</dt>
+          <dd>See how far people scroll, where they tap and which elements they click repeatedly.</dd>
+          <dt>Session replay</dt>
+          <dd>
+            Watch a visit unfold. Did someone try to click a photo three times before finding the ticket link?
+          </dd>
+        </dl>
+      </section>
+      <section id="privacy">
+        <h2>Who gets to see the data?</h2>
+        <p>
+          My biggest privacy concern is what happens across sites. When thousands of unrelated websites send
+          their analytics to the same company, that company can see activity far beyond any one site.
+        </p>
+        <p>
+          With World View, you run the collector. You can serve the scripts and receive events on your own
+          domain. The records go into your PostgreSQL database. No copy goes to me, and there’s no shared
+          visitor cookie across sites.
+        </p>
+        <p>
+          Recording is optional. You choose which pages to record and how often. Replays expire after seven
+          days. World View honours Global Privacy Control by default. You’re still responsible for getting any
+          required consent.
+        </p>
+      </section>
+      <section id="setup">
+        <h2>One small VM and Postgres.</h2>
+        <p>
+          One Rust service handles collection, reports and the dashboard for all your sites. Run it with
+          Docker and PostgreSQL 18. Set up Google sign-in for dashboard users, then add your site and copy the
+          analytics tag. Replay has its own tag.
+        </p>
+        <div class="actions">
+          <a class="button" href="https://github.com/ro-savage/world-view/blob/main/docs/operations.md"
+            >Read the setup guide ↗</a
+          ><a href="https://github.com/ro-savage/world-view">Source code</a>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <a href="https://ro-tools.com/">← More tools by Ro</a
+      ><a href="https://github.com/ro-savage/world-view/issues">Report an issue ↗</a>
+    </footer>
+    <script>
+      const full = document.querySelector('#full')
+      const links = document.querySelectorAll('figure nav a')
+      const descriptions = [
+        full.firstElementChild.alt,
+        'Click heatmap over a mobile event list',
+        'Replay of a visit to a mobile event page',
+      ]
+      links.forEach(
+        (link, i) =>
+          (link.onclick = (event) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+            event.preventDefault()
+            links.forEach((item) => item.removeAttribute('aria-current'))
+            link.setAttribute('aria-current', 'true')
+            full.href = full.firstElementChild.src = link.href
+            full.firstElementChild.alt = descriptions[i]
+          }),
+      )
+    </script>
+  </body>
+</html>

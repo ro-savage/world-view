@@ -1,6 +1,6 @@
 # World View
 
-[World View website](https://ro-savage.github.io/world-view/) · [Self-hosting guide](docs/operations.md)
+[World View website](https://ro-savage.github.io/world-view/) · [Self-hosting guide](docs/operations.md) · [MIT License](LICENSE)
 
 Self-hosted, first-party analytics, performance monitoring and reviewed session replay. The Rust service serves a TypeScript dashboard and tracker, writes to PostgreSQL and runs retention and optional Google reporting jobs. It can serve multiple websites. Each website can forward same-origin requests, use an analytics subdomain or load scripts directly from a shared World View server.
 
